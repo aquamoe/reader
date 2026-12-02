@@ -58,6 +58,7 @@ void _putIfNonNull(Map<String, Object?> map, String key, String? value) {
 
 class LegadoSearchRule {
   const LegadoSearchRule({
+    this.init,
     this.bookList,
     this.name,
     this.author,
@@ -70,6 +71,7 @@ class LegadoSearchRule {
     this.checkKeyWord,
   });
 
+  final String? init;
   final String? bookList;
   final String? name;
   final String? author;
@@ -83,6 +85,7 @@ class LegadoSearchRule {
 
   factory LegadoSearchRule.fromJson(Map<String, dynamic> json) =>
       LegadoSearchRule(
+        init: _asNullableString(json['init']),
         bookList: _asNullableString(json['bookList']),
         name: _asNullableString(json['name']),
         author: _asNullableString(json['author']),
@@ -97,6 +100,7 @@ class LegadoSearchRule {
 
   Map<String, Object?> toJson() {
     final map = <String, Object?>{};
+    _putIfNonNull(map, 'init', init);
     _putIfNonNull(map, 'bookList', bookList);
     _putIfNonNull(map, 'name', name);
     _putIfNonNull(map, 'author', author);
@@ -164,6 +168,7 @@ class LegadoBookInfoRule {
 
 class LegadoTocRule {
   const LegadoTocRule({
+    this.preUpdateJs,
     this.chapterList,
     this.chapterName,
     this.chapterUrl,
@@ -172,6 +177,7 @@ class LegadoTocRule {
     this.updateTime,
   });
 
+  final String? preUpdateJs;
   final String? chapterList;
   final String? chapterName;
   final String? chapterUrl;
@@ -180,6 +186,7 @@ class LegadoTocRule {
   final String? updateTime;
 
   factory LegadoTocRule.fromJson(Map<String, dynamic> json) => LegadoTocRule(
+    preUpdateJs: _asNullableString(json['preUpdateJs']),
     chapterList: _asNullableString(json['chapterList']),
     chapterName: _asNullableString(json['chapterName']),
     chapterUrl: _asNullableString(json['chapterUrl']),
@@ -190,6 +197,7 @@ class LegadoTocRule {
 
   Map<String, Object?> toJson() {
     final map = <String, Object?>{};
+    _putIfNonNull(map, 'preUpdateJs', preUpdateJs);
     _putIfNonNull(map, 'chapterList', chapterList);
     _putIfNonNull(map, 'chapterName', chapterName);
     _putIfNonNull(map, 'chapterUrl', chapterUrl);
@@ -286,9 +294,12 @@ class LegadoBookSource {
     this.bookSourceType = 0,
     this.bookSourceComment,
     this.enabled = true,
+    this.enabledCookieJar = true,
     this.customOrder = 0,
     this.header,
     this.loginUrl,
+    this.jsLib,
+    this.concurrentRate,
     this.searchUrl,
     this.exploreUrl,
     this.bookUrlPattern,
@@ -306,9 +317,12 @@ class LegadoBookSource {
   final int bookSourceType;
   final String? bookSourceComment;
   final bool enabled;
+  final bool enabledCookieJar;
   final int customOrder;
   final String? header;
   final String? loginUrl;
+  final String? jsLib;
+  final String? concurrentRate;
   final String? searchUrl;
   final String? exploreUrl;
   final String? bookUrlPattern;
@@ -325,6 +339,16 @@ class LegadoBookSource {
       searchUrl != null &&
       searchUrl!.trim().isNotEmpty &&
       ruleSearch?.bookList?.trim().isNotEmpty == true;
+
+  Map<String, Object?> toJsMap() => {
+    'bookSourceUrl': bookSourceUrl,
+    'bookSourceName': bookSourceName,
+    'bookSourceGroup': bookSourceGroup ?? '',
+    'bookSourceComment': bookSourceComment ?? '',
+    'loginUrl': loginUrl ?? '',
+    'header': header ?? '',
+    'jsLib': jsLib ?? '',
+  };
 
   Map<String, String> get parsedHeaders {
     final raw = header?.trim();
@@ -361,9 +385,12 @@ class LegadoBookSource {
     int? bookSourceType,
     String? bookSourceComment,
     bool? enabled,
+    bool? enabledCookieJar,
     int? customOrder,
     String? header,
     String? loginUrl,
+    String? jsLib,
+    String? concurrentRate,
     String? searchUrl,
     String? exploreUrl,
     String? bookUrlPattern,
@@ -380,9 +407,12 @@ class LegadoBookSource {
     bookSourceType: bookSourceType ?? this.bookSourceType,
     bookSourceComment: bookSourceComment ?? this.bookSourceComment,
     enabled: enabled ?? this.enabled,
+    enabledCookieJar: enabledCookieJar ?? this.enabledCookieJar,
     customOrder: customOrder ?? this.customOrder,
     header: header ?? this.header,
     loginUrl: loginUrl ?? this.loginUrl,
+    jsLib: jsLib ?? this.jsLib,
+    concurrentRate: concurrentRate ?? this.concurrentRate,
     searchUrl: searchUrl ?? this.searchUrl,
     exploreUrl: exploreUrl ?? this.exploreUrl,
     bookUrlPattern: bookUrlPattern ?? this.bookUrlPattern,
@@ -416,9 +446,12 @@ class LegadoBookSource {
       bookSourceType: _asInt(json['bookSourceType']),
       bookSourceComment: _asNullableString(json['bookSourceComment']),
       enabled: _asBool(json['enabled'] ?? json['enable'], fallback: true),
+      enabledCookieJar: _asBool(json['enabledCookieJar'], fallback: true),
       customOrder: _asInt(json['customOrder']),
       header: headerText,
       loginUrl: _asNullableString(json['loginUrl'])?.trim(),
+      jsLib: _asNullableString(json['jsLib']),
+      concurrentRate: _asNullableString(json['concurrentRate'])?.trim(),
       searchUrl: _asNullableString(json['searchUrl']),
       exploreUrl: _asNullableString(json['exploreUrl']),
       bookUrlPattern: _asNullableString(json['bookUrlPattern']),
@@ -448,9 +481,13 @@ class LegadoBookSource {
     if (bookSourceComment != null && bookSourceComment!.isNotEmpty)
       'bookSourceComment': bookSourceComment,
     'enabled': enabled,
+    if (!enabledCookieJar) 'enabledCookieJar': enabledCookieJar,
     'customOrder': customOrder,
     if (header != null && header!.isNotEmpty) 'header': header,
     if (loginUrl != null && loginUrl!.isNotEmpty) 'loginUrl': loginUrl,
+    if (jsLib != null && jsLib!.isNotEmpty) 'jsLib': jsLib,
+    if (concurrentRate != null && concurrentRate!.isNotEmpty)
+      'concurrentRate': concurrentRate,
     if (searchUrl != null && searchUrl!.isNotEmpty) 'searchUrl': searchUrl,
     if (exploreUrl != null && exploreUrl!.isNotEmpty) 'exploreUrl': exploreUrl,
     if (bookUrlPattern != null && bookUrlPattern!.isNotEmpty)

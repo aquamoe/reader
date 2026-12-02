@@ -222,6 +222,87 @@ abstract final class LocalPlatform {
       return null;
     }
   }
+
+  static const legadoJsChannel = MethodChannel('org.mewx.wenku8/legado_js');
+
+  static Future<LegadoJsResult?> evalLegadoJs({
+    required String script,
+    String jsLib = '',
+    Object? result,
+    bool resultIsHtml = false,
+    String baseUrl = '',
+    String? key,
+    int page = 1,
+    String? title,
+    Map<String, Object?>? source,
+    Map<String, Object?>? book,
+    Map<String, Object?>? chapter,
+    Map<String, String>? vars,
+    Map<String, String>? cookies,
+  }) async {
+    if (!android) return null;
+    try {
+      final raw = await legadoJsChannel.invokeMapMethod<String, dynamic>(
+        'evalJs',
+        {
+          'script': script,
+          'jsLib': jsLib,
+          'result': result,
+          'resultIsHtml': resultIsHtml,
+          'baseUrl': baseUrl,
+          'key': ?key,
+          'page': page,
+          'title': ?title,
+          'source': ?source,
+          'book': ?book,
+          'chapter': ?chapter,
+          'vars': ?vars,
+          'cookies': ?cookies,
+        },
+      );
+      if (raw == null) return null;
+      final varsOut = <String, String>{};
+      if (raw['vars'] is Map) {
+        for (final entry in (raw['vars'] as Map).entries) {
+          if (entry.key != null && entry.value != null) {
+            varsOut[entry.key.toString()] = entry.value.toString();
+          }
+        }
+      }
+      final cookieOut = <String, String>{};
+      if (raw['cookieUpdates'] is Map) {
+        for (final entry in (raw['cookieUpdates'] as Map).entries) {
+          if (entry.key != null && entry.value != null) {
+            cookieOut[entry.key.toString()] = entry.value.toString();
+          }
+        }
+      }
+      return LegadoJsResult(
+        value: raw['value'],
+        vars: varsOut,
+        cookieUpdates: cookieOut,
+        error: raw['error'] as String?,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
+
+class LegadoJsResult {
+  const LegadoJsResult({
+    required this.value,
+    this.vars = const {},
+    this.cookieUpdates = const {},
+    this.error,
+  });
+
+  final Object? value;
+  final Map<String, String> vars;
+  final Map<String, String> cookieUpdates;
+  final String? error;
 }
 
 class WebViewSessionResult {

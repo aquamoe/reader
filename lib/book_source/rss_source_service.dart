@@ -41,12 +41,18 @@ class RssSourceService {
         rawBody: response.body,
         baseUrl: response.url,
       );
-      final elements = LegadoRuleEngine.selectElements(ctx, source.ruleArticles);
+      final elements = await LegadoRuleEngine.selectElementsAsync(
+        ctx,
+        source.ruleArticles,
+      );
       final articles = <RssArticle>[];
       final seen = <String>{};
       for (final itemCtx in elements) {
-        final title = LegadoRuleEngine.selectString(itemCtx, source.ruleTitle);
-        final link = LegadoRuleEngine.selectString(
+        final title = await LegadoRuleEngine.selectStringAsync(
+          itemCtx,
+          source.ruleTitle,
+        );
+        final link = await LegadoRuleEngine.selectStringAsync(
           itemCtx,
           source.ruleLink,
           isUrl: true,
@@ -54,15 +60,15 @@ class RssSourceService {
         if (title.isEmpty && link.isEmpty) continue;
         final resolvedLink = link.isEmpty ? response.url : link;
         if (!seen.add('$title::$resolvedLink')) continue;
-        final pubDate = LegadoRuleEngine.selectString(
+        final pubDate = await LegadoRuleEngine.selectStringAsync(
           itemCtx,
           source.rulePubDate,
         );
-        final desc = LegadoRuleEngine.selectString(
+        final desc = await LegadoRuleEngine.selectStringAsync(
           itemCtx,
           source.ruleDescription,
         );
-        final image = LegadoRuleEngine.selectString(
+        final image = await LegadoRuleEngine.selectStringAsync(
           itemCtx,
           source.ruleImage,
           isUrl: true,
@@ -79,7 +85,11 @@ class RssSourceService {
       }
       final nextUrl = source.ruleNextPage != null &&
               source.ruleNextPage!.trim().isNotEmpty
-          ? LegadoRuleEngine.selectString(ctx, source.ruleNextPage, isUrl: true)
+          ? await LegadoRuleEngine.selectStringAsync(
+              ctx,
+              source.ruleNextPage,
+              isUrl: true,
+            )
           : '';
       return RssFeedPageResult(
         articles: articles,
@@ -120,7 +130,10 @@ class RssSourceService {
         rawBody: response.body,
         baseUrl: response.url,
       );
-      final rawHtml = LegadoRuleEngine.selectString(ctx, source.ruleContent);
+      final rawHtml = await LegadoRuleEngine.selectStringAsync(
+        ctx,
+        source.ruleContent,
+      );
       final formatted = LegadoRuleEngine.formatChapterContent(
         rawHtml,
         baseUrl: response.url,

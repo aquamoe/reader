@@ -78,6 +78,24 @@ Future<String> importLegadoLinkOrUrl(
   bool preferRss = false,
 }) async {
   var target = rawUrl.trim();
+  if (target.startsWith('{') || target.startsWith('[')) {
+    final kind = detectLegadoJsonKind(target);
+    if (kind == 'rssSource' && rssStore != null) {
+      final res = await rssStore.importJson(target);
+      return '已导入订阅源：新增 ${res.added}，更新 ${res.updated}'
+          '${res.skipped > 0 ? '，跳过 ${res.skipped}' : ''}';
+    }
+    if (bookStore != null) {
+      final res = await bookStore.importJson(target);
+      return '已导入书源：新增 ${res.added}，更新 ${res.updated}'
+          '${res.skipped > 0 ? '，跳过 ${res.skipped}' : ''}';
+    }
+    if (rssStore != null) {
+      final res = await rssStore.importJson(target);
+      return '已导入订阅源：新增 ${res.added}，更新 ${res.updated}'
+          '${res.skipped > 0 ? '，跳过 ${res.skipped}' : ''}';
+    }
+  }
   var kind = 'auto';
   final unwrapped = unwrapLegadoImportUrl(target);
   if (unwrapped != null) {

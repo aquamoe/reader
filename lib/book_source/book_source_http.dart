@@ -39,51 +39,77 @@ class ParsedLegadoUrl {
     if (trimmed.isEmpty) {
       return const ParsedLegadoUrl(url: '');
     }
-    var scanFrom = 0;
-    while (true) {
-      final split = trimmed.indexOf(',{', scanFrom);
-      if (split < 0) break;
-      final candidate = trimmed.substring(split + 1).trim();
+    for (final match in RegExp(r',\s*\{').allMatches(trimmed)) {
+      final commaIdx = match.start;
+      final braceIdx = trimmed.indexOf('{', commaIdx);
+      if (braceIdx < 0) continue;
+      final candidate = trimmed.substring(braceIdx).trim();
+      final options = _tryDecodeOptionsJson(candidate);
+      if (options != null) {
+        final rawHeaders = options['headers'];
+        final headers = <String, String>{};
+        if (rawHeaders is Map) {
+          for (final entry in rawHeaders.entries) {
+            if (entry.key != null && entry.value != null) {
+              headers[entry.key.toString().trim()] = entry.value
+                  .toString()
+                  .trim();
+            }
+          }
+        }
+        final method =
+            (options['method']?.toString().trim().toUpperCase() ?? 'GET') ==
+                'POST'
+            ? 'POST'
+            : 'GET';
+        final body = options['body'] is Map || options['body'] is List
+            ? jsonEncode(options['body'])
+            : options['body']?.toString();
+        final charset = options['charset']?.toString().trim();
+        return ParsedLegadoUrl(
+          url: trimmed.substring(0, commaIdx).trim(),
+          method: method,
+          body: body,
+          headers: headers,
+          charset: charset == null || charset.isEmpty ? null : charset,
+          rawOptions: candidate,
+        );
+      }
+    }
+    return ParsedLegadoUrl(url: trimmed);
+  }
+
+  static Map<String, Object?>? _tryDecodeOptionsJson(String candidate) {
+    try {
+      final decoded = jsonDecode(candidate);
+      if (decoded is Map) {
+        return {
+          for (final entry in decoded.entries)
+            entry.key.toString(): entry.value,
+        };
+      }
+    } on FormatException {
+      // Try cleaning JS-style single quotes and trailing commas.
       try {
-        final decoded = jsonDecode(candidate);
+        var cleaned = candidate
+            .replaceAll(RegExp(r"'([^'\\]*(?:\\.[^'\\]*)*)'"), r'"$1"')
+            .replaceAll(RegExp(r',\s*([}\]])'), r'$1');
+        cleaned = cleaned.replaceAllMapped(
+          RegExp(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:'),
+          (m) => '${m.group(1)}"${m.group(2)}":',
+        );
+        final decoded = jsonDecode(cleaned);
         if (decoded is Map) {
-          final options = {
+          return {
             for (final entry in decoded.entries)
               entry.key.toString(): entry.value,
           };
-          final rawHeaders = options['headers'];
-          final headers = <String, String>{};
-          if (rawHeaders is Map) {
-            for (final entry in rawHeaders.entries) {
-              if (entry.key != null && entry.value != null) {
-                headers[entry.key.toString().trim()] = entry.value
-                    .toString()
-                    .trim();
-              }
-            }
-          }
-          final method =
-              (options['method']?.toString().trim().toUpperCase() ?? 'GET') ==
-                  'POST'
-              ? 'POST'
-              : 'GET';
-          final body = options['body']?.toString();
-          final charset = options['charset']?.toString().trim();
-          return ParsedLegadoUrl(
-            url: trimmed.substring(0, split).trim(),
-            method: method,
-            body: body,
-            headers: headers,
-            charset: charset == null || charset.isEmpty ? null : charset,
-            rawOptions: candidate,
-          );
         }
       } on FormatException {
-        // Continue scanning if there's an earlier ',{' inside URL.
+        return null;
       }
-      scanFrom = split + 2;
     }
-    return ParsedLegadoUrl(url: trimmed);
+    return null;
   }
 }
 
@@ -117,6 +143,43 @@ class BookSourceHttp {
 
   final HttpClient _client;
   final BookSourceCookieJar? cookieJar;
+  final Map<String, Future<void>> _throttleQueue = {};
+  final Map<String, DateTime> _lastRequestAt = {};
+
+  Future<void> _throttle(String? key, String? concurrentRate) async {
+    final rate = concurrentRate?.trim() ?? '';
+    if (key == null || key.isEmpty || rate.isEmpty) return;
+    int intervalMs = 0;
+    if (rate.contains('/')) {
+      final parts = rate.split('/');
+      final count = int.tryParse(parts[0].trim()) ?? 0;
+      final windowMs = int.tryParse(parts[1].trim()) ?? 0;
+      if (count > 0 && windowMs > 0) {
+        intervalMs = (windowMs / count).ceil();
+      }
+    } else {
+      intervalMs = int.tryParse(rate) ?? 0;
+    }
+    if (intervalMs <= 0) return;
+    if (intervalMs > 10000) intervalMs = 10000;
+
+    final previous = _throttleQueue[key] ?? Future.value();
+    final completer = Completer<void>();
+    _throttleQueue[key] = completer.future;
+    try {
+      await previous;
+      final last = _lastRequestAt[key];
+      if (last != null) {
+        final elapsed = DateTime.now().difference(last).inMilliseconds;
+        if (elapsed < intervalMs) {
+          await Future<void>.delayed(Duration(milliseconds: intervalMs - elapsed));
+        }
+      }
+      _lastRequestAt[key] = DateTime.now();
+    } finally {
+      completer.complete();
+    }
+  }
 
   static String resolveUrl(String baseUrl, String rawUrl) {
     final trimmed = rawUrl.trim();
@@ -228,7 +291,10 @@ class BookSourceHttp {
     Map<String, String> sourceHeaders = const {},
     String? key,
     int page = 1,
+    String? throttleKey,
+    String? concurrentRate,
   }) async {
+    await _throttle(throttleKey, concurrentRate);
     final parsed = ParsedLegadoUrl.parse(rawUrl);
     if (parsed.url.isEmpty) {
       throw const FormatException('请求地址为空');

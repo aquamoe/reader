@@ -11,3 +11,12 @@
 -dontwarn org.osgi.framework.**
 -dontwarn aQute.bnd.annotation.**
 -dontwarn edu.umd.cs.findbugs.annotations.**
+
+# Keep Mozilla Rhino, Jsoup, Legado JS bridge classes, and WebView JS interfaces.
+-dontwarn org.mozilla.javascript.**
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class org.mewx.wenku8_flutter.LegadoJs** { *; }
+-keepclassmembers class org.mewx.wenku8_flutter.WebVerifyActivity$** {
+    @android.webkit.JavascriptInterface <methods>;
+}

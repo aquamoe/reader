@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import '../local_platform.dart';
+import 'book_source_cookie_jar.dart';
 import 'book_source_http.dart';
+import 'book_source_model.dart';
 
 class LegadoRuleContext {
   LegadoRuleContext({
@@ -13,13 +16,22 @@ class LegadoRuleContext {
     this.element,
     Object? jsonValue,
     bool jsonParsed = false,
+    Map<String, String>? vars,
+    this.source,
+    this.bookInfo,
+    this.chapterInfo,
   }) : _document = document,
        _jsonValue = jsonValue,
-       _jsonParsed = jsonParsed;
+       _jsonParsed = jsonParsed,
+       vars = vars ?? <String, String>{};
 
   final String rawBody;
   final String baseUrl;
   final dom.Element? element;
+  final Map<String, String> vars;
+  final LegadoBookSource? source;
+  final Map<String, Object?>? bookInfo;
+  final Map<String, Object?>? chapterInfo;
   dom.Document? _document;
   Object? _jsonValue;
   bool _jsonParsed;
@@ -40,6 +52,12 @@ class LegadoRuleContext {
 
   bool get isJson => jsonValue != null;
 
+  bool get isHtml {
+    if (element != null) return true;
+    final trimmed = rawBody.trimLeft();
+    return trimmed.startsWith('<') && !isJson;
+  }
+
   dom.Document get document => _document ??= html_parser.parse(rawBody);
 
   dom.Element? get rootElement =>
@@ -51,6 +69,10 @@ class LegadoRuleContext {
     document: _document,
     element: el,
     jsonParsed: true,
+    vars: vars,
+    source: source,
+    bookInfo: bookInfo,
+    chapterInfo: chapterInfo,
   );
 
   LegadoRuleContext withJson(Object? value) => LegadoRuleContext(
@@ -58,7 +80,57 @@ class LegadoRuleContext {
     baseUrl: baseUrl,
     jsonValue: value,
     jsonParsed: true,
+    vars: vars,
+    source: source,
+    bookInfo: bookInfo,
+    chapterInfo: chapterInfo,
   );
+
+  LegadoRuleContext withRaw(Object? value, {String? overrideBaseUrl}) {
+    final targetBase = overrideBaseUrl ?? baseUrl;
+    if (value is Map && value.containsKey('__html')) {
+      final html = value['__html']?.toString() ?? '';
+      final doc = html_parser.parse(html);
+      final el = doc.body?.children.firstOrNull ?? doc.documentElement;
+      return LegadoRuleContext(
+        rawBody: html,
+        baseUrl: targetBase,
+        document: doc,
+        element: el,
+        jsonParsed: true,
+        vars: vars,
+        source: source,
+        bookInfo: bookInfo,
+        chapterInfo: chapterInfo,
+      );
+    }
+    if (value is Map || value is List) {
+      return LegadoRuleContext(
+        rawBody: jsonEncode(value),
+        baseUrl: targetBase,
+        jsonValue: value,
+        jsonParsed: true,
+        vars: vars,
+        source: source,
+        bookInfo: bookInfo,
+        chapterInfo: chapterInfo,
+      );
+    }
+    final text = value?.toString() ?? '';
+    return LegadoRuleContext(
+      rawBody: text,
+      baseUrl: targetBase,
+      vars: vars,
+      source: source,
+      bookInfo: bookInfo,
+      chapterInfo: chapterInfo,
+    );
+  }
+
+  Object? toJsInput() {
+    if (element != null) return {'__html': element!.outerHtml};
+    return rawBody;
+  }
 
   String get plainText {
     if (element != null) return element!.text.trim();
@@ -86,45 +158,114 @@ abstract final class LegadoRuleEngine {
     return cleaned.trim();
   }
 
+  static String _processPutAndGet(LegadoRuleContext ctx, String rule) {
+    var out = rule;
+    if (out.contains('@put:')) {
+      out = out.replaceAllMapped(
+        RegExp(r'@put:\s*\{([\s\S]*?)\}', caseSensitive: false),
+        (match) {
+          final inner = match.group(1)?.trim() ?? '';
+          if (inner.startsWith('"') || inner.startsWith("'")) {
+            try {
+              final decoded = jsonDecode('{$inner}');
+              if (decoded is Map) {
+                for (final entry in decoded.entries) {
+                  final k = entry.key.toString().trim();
+                  final vRule = entry.value?.toString() ?? '';
+                  if (k.isNotEmpty) {
+                    ctx.vars[k] = selectString(ctx, vRule);
+                  }
+                }
+                return '';
+              }
+            } on FormatException {
+              // Fall through to comma/colon parsing.
+            }
+          }
+          for (final item in inner.split(',')) {
+            final sep = item.indexOf(':');
+            if (sep <= 0) continue;
+            final k = item
+                .substring(0, sep)
+                .trim()
+                .replaceAll(RegExp(r'''^["']|["']$'''), '');
+            final vRule = item
+                .substring(sep + 1)
+                .trim()
+                .replaceAll(RegExp(r'''^["']|["']$'''), '');
+            if (k.isNotEmpty) {
+              ctx.vars[k] = selectString(ctx, vRule);
+            }
+          }
+          return '';
+        },
+      );
+    }
+    if (out.contains('@get:')) {
+      out = out.replaceAllMapped(
+        RegExp(r'@get:\s*\{([^}]+)\}', caseSensitive: false),
+        (match) {
+          final k = match.group(1)!.trim().replaceAll(RegExp(r'''^["']|["']$'''), '');
+          return ctx.vars[k] ?? '';
+        },
+      );
+    }
+    return out.trim();
+  }
+
   static List<LegadoRuleContext> selectElements(
     LegadoRuleContext ctx,
     String? rawRule,
   ) {
     if (rawRule == null) return const [];
-    final rule = _stripUnsupportedJs(rawRule);
+    var rule = _stripUnsupportedJs(rawRule);
+    rule = _processPutAndGet(ctx, rule);
     if (rule.isEmpty) return const [];
+
+    var reverse = false;
+    if (rule.startsWith('-') && !rule.startsWith('--')) {
+      reverse = true;
+      rule = rule.substring(1).trim();
+    }
 
     final (expr, _) = _splitRegexPart(rule);
     if (expr.isEmpty) return const [];
 
+    List<LegadoRuleContext> items;
     // Handle || (first non-empty)
     final orParts = _splitCombinator(expr, '||');
     if (orParts.length > 1) {
+      items = const [];
       for (final part in orParts) {
         final found = selectElements(ctx, part);
-        if (found.isNotEmpty) return found;
+        if (found.isNotEmpty) {
+          items = found;
+          break;
+        }
       }
-      return const [];
-    }
-
-    // Handle %% (interleave)
-    final modParts = _splitCombinator(expr, '%%');
-    if (modParts.length > 1) {
-      final lists = [for (final part in modParts) selectElements(ctx, part)];
-      return _interleave(lists);
-    }
-
-    // Handle && (concat)
-    final andParts = _splitCombinator(expr, '&&');
-    if (andParts.length > 1) {
-      final result = <LegadoRuleContext>[];
-      for (final part in andParts) {
-        result.addAll(selectElements(ctx, part));
+    } else {
+      // Handle %% (interleave)
+      final modParts = _splitCombinator(expr, '%%');
+      if (modParts.length > 1) {
+        final lists = [for (final part in modParts) selectElements(ctx, part)];
+        items = _interleave(lists);
+      } else {
+        // Handle && (concat)
+        final andParts = _splitCombinator(expr, '&&');
+        if (andParts.length > 1) {
+          items = [
+            for (final part in andParts) ...selectElements(ctx, part),
+          ];
+        } else {
+          items = _evaluateElementExpr(ctx, expr);
+        }
       }
-      return result;
     }
 
-    return _evaluateElementExpr(ctx, expr);
+    if (reverse && items.length > 1) {
+      return items.reversed.toList();
+    }
+    return items;
   }
 
   static String selectString(
@@ -144,7 +285,8 @@ abstract final class LegadoRuleEngine {
     bool isUrl = false,
   }) {
     if (rawRule == null) return const [];
-    final rule = _stripUnsupportedJs(rawRule);
+    var rule = _stripUnsupportedJs(rawRule);
+    rule = _processPutAndGet(ctx, rule);
     if (rule.isEmpty) return const [];
 
     final (expr, regexSpec) = _splitRegexPart(rule);
@@ -406,6 +548,23 @@ abstract final class LegadoRuleEngine {
     final trimmed = expr.trim();
     if (trimmed.isEmpty) return const [];
 
+    if (trimmed.startsWith(':')) {
+      final pattern = trimmed.substring(1);
+      if (pattern.isEmpty) return const [];
+      try {
+        final regex = RegExp(pattern, dotAll: true);
+        final out = <String>[];
+        for (final match in regex.allMatches(ctx.rawBody)) {
+          final extracted =
+              match.groupCount >= 1 ? (match.group(1) ?? '') : match.group(0)!;
+          if (extracted.trim().isNotEmpty) out.add(extracted.trim());
+        }
+        return out;
+      } on FormatException {
+        return const [];
+      }
+    }
+
     if (trimmed.startsWith('@json:')) {
       return _jsonValuesToStrings(
         _evalJsonPath(ctx.jsonValue, trimmed.substring(6).trim()),
@@ -566,11 +725,102 @@ abstract final class LegadoRuleEngine {
     dom.Element root,
     String selector,
   ) {
-    try {
-      return root.querySelectorAll(selector);
-    } catch (_) {
-      return const [];
+    final clean = selector.trim();
+    if (clean.isEmpty) return const [];
+
+    // Support Jsoup pseudo-selectors: :contains(x), :containsOwn(x), :eq(n), :gt(n), :lt(n), :first, :last.
+    String? containsText;
+    bool containsOwnOnly = false;
+    int? eqIndex;
+    int? gtIndex;
+    int? ltIndex;
+    var cssPart = clean;
+
+    final pseudoPattern = RegExp(
+      r':(containsOwn|contains|eq|gt|lt)\(([^)]*)\)|:(first|last)\b',
+    );
+    if (pseudoPattern.hasMatch(cssPart)) {
+      cssPart = cssPart
+          .replaceAllMapped(pseudoPattern, (m) {
+            final fn = m.group(1) ?? m.group(3);
+            final arg = (m.group(2) ?? '').trim().replaceAll(
+              RegExp(r'''^["']|["']$'''),
+              '',
+            );
+            switch (fn) {
+              case 'contains':
+                containsText = arg.toLowerCase();
+              case 'containsOwn':
+                containsText = arg.toLowerCase();
+                containsOwnOnly = true;
+              case 'eq':
+                eqIndex = int.tryParse(arg);
+              case 'gt':
+                gtIndex = int.tryParse(arg);
+              case 'lt':
+                ltIndex = int.tryParse(arg);
+              case 'first':
+                eqIndex = 0;
+              case 'last':
+                eqIndex = -1;
+            }
+            return '';
+          })
+          .trim();
     }
+
+    List<dom.Element> matched;
+    if (cssPart.isEmpty) {
+      matched = root.querySelectorAll('*');
+    } else {
+      try {
+        final results = <dom.Element>[];
+        // Include root itself if it matches under its parent (Java Jsoup semantics).
+        final parent = root.parent;
+        if (parent != null && !cssPart.contains(' ') && !cssPart.contains('>')) {
+          try {
+            if (parent.querySelectorAll(cssPart).contains(root)) {
+              results.add(root);
+            }
+          } catch (_) {}
+        }
+        for (final el in root.querySelectorAll(cssPart)) {
+          if (!results.contains(el)) results.add(el);
+        }
+        matched = results;
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    if (containsText != null && containsText!.isNotEmpty) {
+      matched = matched.where((el) {
+        final text = containsOwnOnly
+            ? el.nodes
+                  .whereType<dom.Text>()
+                  .map((n) => n.text)
+                  .join()
+                  .toLowerCase()
+            : el.text.toLowerCase();
+        return text.contains(containsText!);
+      }).toList();
+    }
+    if (eqIndex != null) {
+      var idx = eqIndex!;
+      if (idx < 0) idx += matched.length;
+      return idx >= 0 && idx < matched.length ? [matched[idx]] : const [];
+    }
+    if (gtIndex != null) {
+      return gtIndex! + 1 < matched.length
+          ? matched.sublist((gtIndex! + 1).clamp(0, matched.length))
+          : const [];
+    }
+    if (ltIndex != null) {
+      return ltIndex! > 0
+          ? matched.sublist(0, ltIndex!.clamp(0, matched.length))
+          : const [];
+    }
+    return matched;
   }
 
   static List<dom.Element> _stepJsoupElements(
@@ -586,31 +836,53 @@ abstract final class LegadoRuleEngine {
         case 'children':
           matched = parent.children;
         case 'id':
-          matched = _safeQuerySelectorAll(
+          final out = <dom.Element>[];
+          if (parent.id == parsed.name) out.add(parent);
+          for (final el in _safeQuerySelectorAll(
             parent,
             '#${_escapeCssIdent(parsed.name)}',
-          );
-          if (matched.isEmpty && parent.id == parsed.name) {
-            matched = [parent];
+          )) {
+            if (!out.contains(el)) out.add(el);
           }
+          matched = out;
         case 'class':
-          final classes = parsed.name
+          final classNames = parsed.name
               .trim()
               .split(RegExp(r'\s+'))
               .where((c) => c.isNotEmpty)
-              .map((c) => '.${_escapeCssIdent(c)}')
-              .join();
-          matched = classes.isEmpty
-              ? const []
-              : _safeQuerySelectorAll(parent, classes);
+              .toList();
+          final selector = classNames.map((c) => '.${_escapeCssIdent(c)}').join();
+          if (selector.isEmpty) {
+            matched = const [];
+          } else {
+            final out = <dom.Element>[];
+            if (classNames.every(parent.classes.contains)) {
+              out.add(parent);
+            }
+            for (final el in _safeQuerySelectorAll(parent, selector)) {
+              if (!out.contains(el)) out.add(el);
+            }
+            matched = out;
+          }
         case 'tag':
-          matched = _safeQuerySelectorAll(parent, parsed.name);
+          final out = <dom.Element>[];
+          if (parent.localName?.toLowerCase() == parsed.name.toLowerCase()) {
+            out.add(parent);
+          }
+          for (final el in _safeQuerySelectorAll(parent, parsed.name)) {
+            if (!out.contains(el)) out.add(el);
+          }
+          matched = out;
         case 'text':
           final target = parsed.name.toLowerCase();
-          matched = parent
-              .querySelectorAll('*')
-              .where((el) => el.text.toLowerCase().contains(target))
-              .toList();
+          final out = <dom.Element>[];
+          if (parent.text.toLowerCase().contains(target)) out.add(parent);
+          for (final el in parent.querySelectorAll('*')) {
+            if (el.text.toLowerCase().contains(target) && !out.contains(el)) {
+              out.add(el);
+            }
+          }
+          matched = out;
         default:
           matched = _safeQuerySelectorAll(parent, parsed.name);
       }
@@ -1397,8 +1669,8 @@ abstract final class LegadoRuleEngine {
       '\n',
     );
 
-    // Strip any remaining HTML tags.
-    text = text.replaceAll(RegExp(r'<[^>]+>'), '');
+    // Strip only real HTML tags so plain text containing `<...>` stays intact.
+    text = text.replaceAll(RegExp(r'</?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?/?>'), '');
     text = decodeHtmlEntities(text);
 
     // Apply optional replaceRegex from ruleContent.
@@ -1456,5 +1728,547 @@ abstract final class LegadoRuleEngine {
           : m.group(0)!;
     });
     return out;
+  }
+
+  // -------------------- Async Legado JS + Rule Execution --------------------
+
+  static bool containsJs(String? rule) {
+    if (rule == null || rule.isEmpty) return false;
+    final lower = rule.toLowerCase();
+    return lower.contains('<js>') || lower.contains('@js:');
+  }
+
+  static bool _isTemplatePlaceholder(String inner) => const {
+    'key',
+    'page',
+    'page-1',
+    'page+1',
+    'searchKey',
+    'searchPage',
+  }.contains(inner.trim());
+
+  static bool _looksLikeJsExpr(String expr, {LegadoBookSource? source}) {
+    final t = expr.trim();
+    if (t.isEmpty) return false;
+    if (t.startsWith(r'$.') ||
+        t.startsWith(r'$[') ||
+        t.startsWith('@') ||
+        t.startsWith('/') ||
+        t.startsWith('class.') ||
+        t.startsWith('id.') ||
+        t.startsWith('tag.') ||
+        t.startsWith('text.')) {
+      return false;
+    }
+    if (t.contains('java.') ||
+        t.contains('source.') ||
+        t.contains('cookie.') ||
+        t.contains('cache.') ||
+        t.contains('book.') ||
+        t.contains('chapter.') ||
+        t.contains('result.') ||
+        t.contains('(') ||
+        t.contains(')') ||
+        t.contains(';') ||
+        t.contains('=>') ||
+        t.contains('?') ||
+        t.contains('String(') ||
+        t.contains('parseInt(') ||
+        t.contains('encodeURIComponent(')) {
+      return true;
+    }
+    return source?.jsLib?.trim().isNotEmpty == true && !t.contains('@');
+  }
+
+  static List<({bool isJs, String code})> _splitJsSteps(String rule) {
+    final steps = <({bool isJs, String code})>[];
+    final tagRegex = RegExp(r'<js>([\s\S]*?)</js>', caseSensitive: false);
+    var cursor = 0;
+
+    void addNonTagChunk(String chunk) {
+      final trimmed = chunk.trim();
+      if (trimmed.isEmpty) return;
+      final atJsIdx = _findAtJsIndex(trimmed);
+      if (atJsIdx < 0) {
+        steps.add((isJs: false, code: trimmed));
+      } else {
+        final before = trimmed.substring(0, atJsIdx).trim();
+        final jsBody = trimmed.substring(atJsIdx + 4).trim();
+        if (before.isNotEmpty) steps.add((isJs: false, code: before));
+        if (jsBody.isNotEmpty) steps.add((isJs: true, code: jsBody));
+      }
+    }
+
+    for (final match in tagRegex.allMatches(rule)) {
+      if (match.start > cursor) {
+        addNonTagChunk(rule.substring(cursor, match.start));
+      }
+      final jsCode = match.group(1)?.trim() ?? '';
+      if (jsCode.isNotEmpty) steps.add((isJs: true, code: jsCode));
+      cursor = match.end;
+    }
+    if (cursor < rule.length) {
+      addNonTagChunk(rule.substring(cursor));
+    }
+    return steps;
+  }
+
+  static int _findAtJsIndex(String input) {
+    final lower = input.toLowerCase();
+    var bracketDepth = 0;
+    var parenDepth = 0;
+    String? quote;
+    for (var i = 0; i <= input.length - 4; i++) {
+      final ch = input[i];
+      if (quote != null) {
+        if (ch == quote && (i == 0 || input[i - 1] != '\\')) quote = null;
+        continue;
+      }
+      if (ch == '\'' || ch == '"') {
+        quote = ch;
+      } else if (ch == '[') {
+        bracketDepth++;
+      } else if (ch == ']' && bracketDepth > 0) {
+        bracketDepth--;
+      } else if (ch == '(') {
+        parenDepth++;
+      } else if (ch == ')' && parenDepth > 0) {
+        parenDepth--;
+      } else if (bracketDepth == 0 &&
+          parenDepth == 0 &&
+          lower.startsWith('@js:', i)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  static Future<Map<String, String>> _collectCookiesForJs(
+    LegadoBookSource? source,
+    BookSourceCookieJar? cookieJar,
+  ) async {
+    if (cookieJar == null || source == null) return const {};
+    await cookieJar.load();
+    final map = <String, String>{};
+    final c1 = cookieJar.cookieStringForUrl(source.bookSourceUrl);
+    if (c1.isNotEmpty) map[source.bookSourceUrl] = c1;
+    final loginUrl = source.loginUrl?.trim();
+    if (loginUrl != null && loginUrl.isNotEmpty) {
+      final c2 = cookieJar.cookieStringForUrl(loginUrl);
+      if (c2.isNotEmpty) map[loginUrl] = c2;
+    }
+    return map;
+  }
+
+  static Future<void> _syncJsSideEffects(
+    LegadoJsResult res,
+    Map<String, String> vars,
+    BookSourceCookieJar? cookieJar,
+  ) async {
+    if (res.vars.isNotEmpty) vars.addAll(res.vars);
+    if (cookieJar != null && res.cookieUpdates.isNotEmpty) {
+      for (final entry in res.cookieUpdates.entries) {
+        await cookieJar.saveCookieHeader(
+          entry.key,
+          entry.value,
+          replaceCookies: true,
+        );
+      }
+    }
+  }
+
+  static Future<Map<String, String>> evalHeaderAsync(
+    LegadoBookSource source, {
+    BookSourceCookieJar? cookieJar,
+  }) async {
+    final raw = source.header?.trim();
+    if (raw == null || raw.isEmpty) return const {};
+    if (!containsJs(raw) && !raw.contains('{{')) {
+      return source.parsedHeaders;
+    }
+    final ctx = LegadoRuleContext(
+      rawBody: '',
+      baseUrl: source.bookSourceUrl,
+      source: source,
+    );
+    final evaluated = await evalUrlAsync(
+      raw,
+      source: source,
+      vars: ctx.vars,
+      cookieJar: cookieJar,
+    );
+    return source.copyWith(header: evaluated).parsedHeaders;
+  }
+
+  static Future<String> evalUrlAsync(
+    String rawUrl, {
+    required LegadoBookSource source,
+    String? key,
+    int page = 1,
+    Map<String, String>? vars,
+    BookSourceCookieJar? cookieJar,
+    LegadoRuleContext? itemCtx,
+  }) async {
+    var current = rawUrl.trim();
+    if (current.isEmpty) return '';
+
+    final workingVars = vars ?? itemCtx?.vars ?? <String, String>{};
+    final cookies = await _collectCookiesForJs(source, cookieJar);
+
+    if (containsJs(current)) {
+      final steps = _splitJsSteps(current);
+      Object? acc = itemCtx != null ? itemCtx.toJsInput() : '';
+      for (final step in steps) {
+        if (!step.isJs) {
+          if (itemCtx != null) {
+            final res = await selectStringAsync(
+              itemCtx,
+              step.code,
+              source: source,
+              cookieJar: cookieJar,
+            );
+            acc = res;
+          } else {
+            acc = step.code;
+          }
+          continue;
+        }
+        final jsRes = await LocalPlatform.evalLegadoJs(
+          script: step.code,
+          jsLib: source.jsLib ?? '',
+          result: acc,
+          resultIsHtml: itemCtx?.isHtml ?? false,
+          baseUrl: itemCtx?.baseUrl ?? source.bookSourceUrl,
+          key: key,
+          page: page,
+          source: source.toJsMap(),
+          book: itemCtx?.bookInfo,
+          chapter: itemCtx?.chapterInfo,
+          vars: workingVars,
+          cookies: cookies,
+        );
+        if (jsRes == null) return '';
+        await _syncJsSideEffects(jsRes, workingVars, cookieJar);
+        acc = jsRes.value;
+      }
+      current = acc == null
+          ? ''
+          : (acc is Map || acc is List ? jsonEncode(acc) : acc.toString().trim());
+    }
+
+    if (current.contains('{{') && current.contains('}}')) {
+      final matches = RegExp(r'\{\{([\s\S]*?)\}\}').allMatches(current).toList();
+      if (matches.isNotEmpty) {
+        final buf = StringBuffer();
+        var cursor = 0;
+        for (final match in matches) {
+          buf.write(current.substring(cursor, match.start));
+          final rawInner = match.group(1) ?? '';
+          final inner = rawInner.trim();
+          if (_isTemplatePlaceholder(inner)) {
+            buf.write(match.group(0));
+          } else if (itemCtx != null && !_looksLikeJsExpr(inner, source: source)) {
+            final val = await selectStringAsync(
+              itemCtx,
+              inner,
+              source: source,
+              cookieJar: cookieJar,
+            );
+            buf.write(val);
+          } else if (_looksLikeJsExpr(inner, source: source)) {
+            final jsRes = await LocalPlatform.evalLegadoJs(
+              script: inner,
+              jsLib: source.jsLib ?? '',
+              result: itemCtx?.toJsInput() ?? '',
+              resultIsHtml: itemCtx?.isHtml ?? false,
+              baseUrl: itemCtx?.baseUrl ?? source.bookSourceUrl,
+              key: key,
+              page: page,
+              source: source.toJsMap(),
+              book: itemCtx?.bookInfo,
+              chapter: itemCtx?.chapterInfo,
+              vars: workingVars,
+              cookies: cookies,
+            );
+            if (jsRes != null) {
+              await _syncJsSideEffects(jsRes, workingVars, cookieJar);
+              if (jsRes.value != null) buf.write(jsRes.value.toString());
+            }
+          } else {
+            buf.write(match.group(0));
+          }
+          cursor = match.end;
+        }
+        buf.write(current.substring(cursor));
+        current = buf.toString();
+      }
+    }
+
+    return current.trim();
+  }
+
+  static Future<List<LegadoRuleContext>> selectElementsAsync(
+    LegadoRuleContext ctx,
+    String? rawRule, {
+    LegadoBookSource? source,
+    BookSourceCookieJar? cookieJar,
+  }) async {
+    if (rawRule == null) return const [];
+    final trimmed = rawRule.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final effectiveSource = source ?? ctx.source;
+    if (!containsJs(trimmed) && !trimmed.contains('{{')) {
+      return selectElements(ctx, trimmed);
+    }
+
+    var working = trimmed;
+    var reverse = false;
+    if (working.startsWith('-') && !working.startsWith('--')) {
+      reverse = true;
+      working = working.substring(1).trim();
+    }
+
+    if (!containsJs(working)) {
+      final list = selectElements(ctx, working);
+      return reverse && list.length > 1 ? list.reversed.toList() : list;
+    }
+
+    final steps = _splitJsSteps(working);
+    var currentItems = <LegadoRuleContext>[ctx];
+    final cookies = await _collectCookiesForJs(effectiveSource, cookieJar);
+
+    for (var i = 0; i < steps.length; i++) {
+      final step = steps[i];
+      if (!step.isJs) {
+        final next = <LegadoRuleContext>[];
+        for (final item in currentItems) {
+          next.addAll(selectElements(item, step.code));
+        }
+        currentItems = next;
+        if (currentItems.isEmpty) return const [];
+      } else {
+        final target = currentItems.first;
+        final jsInput = currentItems.length == 1
+            ? target.toJsInput()
+            : [for (final item in currentItems) item.toJsInput()];
+        final jsRes = await LocalPlatform.evalLegadoJs(
+          script: step.code,
+          jsLib: effectiveSource?.jsLib ?? '',
+          result: jsInput,
+          resultIsHtml: target.isHtml,
+          baseUrl: target.baseUrl,
+          source: effectiveSource?.toJsMap(),
+          book: target.bookInfo,
+          chapter: target.chapterInfo,
+          vars: target.vars,
+          cookies: cookies,
+        );
+        if (jsRes == null) return const [];
+        await _syncJsSideEffects(jsRes, target.vars, cookieJar);
+        final val = jsRes.value;
+        if (val == null) {
+          currentItems = const [];
+        } else if (val is List) {
+          currentItems = [for (final el in val) target.withRaw(el)];
+        } else {
+          currentItems = [target.withRaw(val)];
+        }
+        if (currentItems.isEmpty) return const [];
+      }
+    }
+
+    return reverse && currentItems.length > 1
+        ? currentItems.reversed.toList()
+        : currentItems;
+  }
+
+  static Future<String> selectStringAsync(
+    LegadoRuleContext ctx,
+    String? rawRule, {
+    bool isUrl = false,
+    LegadoBookSource? source,
+    BookSourceCookieJar? cookieJar,
+    String? title,
+  }) async {
+    final values = await selectStringsAsync(
+      ctx,
+      rawRule,
+      isUrl: isUrl,
+      source: source,
+      cookieJar: cookieJar,
+      title: title,
+    );
+    if (values.isEmpty) return '';
+    if (isUrl) return values.first;
+    return values.join('\n').trim();
+  }
+
+  static Future<List<String>> selectStringsAsync(
+    LegadoRuleContext ctx,
+    String? rawRule, {
+    bool isUrl = false,
+    LegadoBookSource? source,
+    BookSourceCookieJar? cookieJar,
+    String? title,
+  }) async {
+    if (rawRule == null) return const [];
+    final trimmed = rawRule.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final effectiveSource = source ?? ctx.source;
+    if (!containsJs(trimmed) && !trimmed.contains('{{')) {
+      return selectStrings(ctx, trimmed, isUrl: isUrl);
+    }
+
+    final rule = _processPutAndGet(ctx, trimmed);
+    if (rule.isEmpty) return const [];
+
+    // Fast pure-template path when there is no <js>/@js: outside {{...}}
+    if (!containsJs(rule)) {
+      final (expr, regexSpec) = _splitRegexPart(rule);
+      final interpolated = await _evaluateTemplateAsync(
+        ctx,
+        expr,
+        source: effectiveSource,
+        cookieJar: cookieJar,
+        title: title,
+      );
+      var clean = _applyRegexSpec(interpolated, regexSpec).trim();
+      if (clean.isEmpty) return const [];
+      if (isUrl) {
+        clean = BookSourceHttp.resolveUrl(ctx.baseUrl, clean);
+        if (clean.isEmpty) return const [];
+      }
+      return [clean];
+    }
+
+    // Sequential mixed rule / JS evaluation
+    final steps = _splitJsSteps(rule);
+    final cookies = await _collectCookiesForJs(effectiveSource, cookieJar);
+    Object? currentVal = ctx.toJsInput();
+    var currentIsHtml = ctx.isHtml;
+    LegadoRuleContext stepCtx = ctx;
+
+    for (var i = 0; i < steps.length; i++) {
+      final step = steps[i];
+      if (!step.isJs) {
+        if (i > 0 && step.code.trimLeft().startsWith('##')) {
+          currentVal = _applyRegexSpec(
+            currentVal?.toString() ?? '',
+            step.code.trimLeft(),
+          );
+          currentIsHtml = false;
+        } else if (i == 0) {
+          final strs = await selectStringsAsync(
+            stepCtx,
+            step.code,
+            source: effectiveSource,
+            cookieJar: cookieJar,
+            title: title,
+          );
+          currentVal = strs.length == 1
+              ? strs.first
+              : (strs.isEmpty ? '' : strs.join('\n'));
+          currentIsHtml = false;
+        } else {
+          final (expr, regexSpec) = _splitRegexPart(step.code);
+          final evaluated = selectStrings(stepCtx, expr);
+          final joined = evaluated.join('\n');
+          final applied = _applyRegexSpec(joined, regexSpec);
+          currentVal = applied;
+          currentIsHtml = false;
+        }
+        stepCtx = ctx.withRaw(currentVal);
+      } else {
+        final jsRes = await LocalPlatform.evalLegadoJs(
+          script: step.code,
+          jsLib: effectiveSource?.jsLib ?? '',
+          result: currentVal,
+          resultIsHtml: currentIsHtml,
+          baseUrl: ctx.baseUrl,
+          title: title,
+          source: effectiveSource?.toJsMap(),
+          book: ctx.bookInfo,
+          chapter: ctx.chapterInfo,
+          vars: ctx.vars,
+          cookies: cookies,
+        );
+        if (jsRes == null) return const [];
+        await _syncJsSideEffects(jsRes, ctx.vars, cookieJar);
+        currentVal = jsRes.value;
+        currentIsHtml = false;
+        if (currentVal != null) {
+          stepCtx = ctx.withRaw(currentVal);
+        }
+      }
+    }
+
+    if (currentVal == null) return const [];
+    final outList = currentVal is List
+        ? [for (final v in currentVal) if (v != null) v.toString().trim()]
+        : [currentVal.toString().trim()];
+
+    final processed = <String>[];
+    for (var item in outList) {
+      if (item.isEmpty) continue;
+      if (isUrl) {
+        item = BookSourceHttp.resolveUrl(ctx.baseUrl, item);
+        if (item.isEmpty) continue;
+      }
+      processed.add(item);
+    }
+    return processed;
+  }
+
+  static Future<String> _evaluateTemplateAsync(
+    LegadoRuleContext ctx,
+    String template, {
+    LegadoBookSource? source,
+    BookSourceCookieJar? cookieJar,
+    String? title,
+  }) async {
+    final matches = RegExp(r'\{\{([\s\S]*?)\}\}').allMatches(template).toList();
+    if (matches.isEmpty) return template;
+    final cookies = await _collectCookiesForJs(source, cookieJar);
+    final buf = StringBuffer();
+    var cursor = 0;
+    for (final match in matches) {
+      buf.write(template.substring(cursor, match.start));
+      final inner = match.group(1)?.trim() ?? '';
+      if (inner.isNotEmpty) {
+        if (_looksLikeJsExpr(inner, source: source)) {
+          final jsRes = await LocalPlatform.evalLegadoJs(
+            script: inner,
+            jsLib: source?.jsLib ?? '',
+            result: ctx.toJsInput(),
+            resultIsHtml: ctx.isHtml,
+            baseUrl: ctx.baseUrl,
+            title: title,
+            source: source?.toJsMap(),
+            book: ctx.bookInfo,
+            chapter: ctx.chapterInfo,
+            vars: ctx.vars,
+            cookies: cookies,
+          );
+          if (jsRes != null) {
+            await _syncJsSideEffects(jsRes, ctx.vars, cookieJar);
+            if (jsRes.value != null) buf.write(jsRes.value.toString());
+          }
+        } else {
+          final val = await selectStringAsync(
+            ctx,
+            inner,
+            source: source,
+            cookieJar: cookieJar,
+            title: title,
+          );
+          buf.write(val);
+        }
+      }
+      cursor = match.end;
+    }
+    buf.write(template.substring(cursor));
+    return buf.toString();
   }
 }

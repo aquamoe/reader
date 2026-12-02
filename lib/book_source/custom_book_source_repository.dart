@@ -56,6 +56,10 @@ class CustomBookSourceRepository extends NovelRepository
   final CustomBookRegistry registry;
   final NovelRepository fallback;
   final BookSourceHttp http;
+  final Map<int, Map<String, String>> _bookVars = {};
+
+  Map<String, String> _varsForBook(int bookId) =>
+      _bookVars.putIfAbsent(bookId, () => <String, String>{});
 
   @override
   Future<List<Novel>> list() async {
@@ -80,15 +84,29 @@ class CustomBookSourceRepository extends NovelRepository
         continue;
       }
       try {
-        final response = await http.request(
+        final resolvedExplore = await LegadoRuleEngine.evalUrlAsync(
           explorePath,
-          baseUrl: source.bookSourceUrl,
-          sourceHeaders: source.parsedHeaders,
+          source: source,
           page: page,
+          cookieJar: http.cookieJar,
+        );
+        if (resolvedExplore.isEmpty) continue;
+        final headers = await LegadoRuleEngine.evalHeaderAsync(
+          source,
+          cookieJar: http.cookieJar,
+        );
+        final response = await http.request(
+          resolvedExplore,
+          baseUrl: source.bookSourceUrl,
+          sourceHeaders: headers,
+          page: page,
+          throttleKey: source.bookSourceUrl,
+          concurrentRate: source.concurrentRate,
         );
         final ctx = LegadoRuleContext(
           rawBody: response.body,
           baseUrl: response.url,
+          source: source,
         );
         final items = await _parseBookList(
           source: source,
@@ -269,22 +287,51 @@ class CustomBookSourceRepository extends NovelRepository
     String query, {
     int page = 1,
   }) async {
-    final searchUrl = source.searchUrl?.trim() ?? '';
+    final rawSearchUrl = source.searchUrl?.trim() ?? '';
     final rule = source.ruleSearch;
-    if (searchUrl.isEmpty || rule == null || rule.bookList == null) {
+    if (rawSearchUrl.isEmpty || rule == null || rule.bookList == null) {
       return const [];
     }
-    final response = await http.request(
-      searchUrl,
-      baseUrl: source.bookSourceUrl,
-      sourceHeaders: source.parsedHeaders,
+    final searchVars = <String, String>{};
+    final renderedSearchUrl = await LegadoRuleEngine.evalUrlAsync(
+      rawSearchUrl,
+      source: source,
       key: query,
       page: page,
+      vars: searchVars,
+      cookieJar: http.cookieJar,
     );
-    final ctx = LegadoRuleContext(
+    if (renderedSearchUrl.isEmpty) {
+      return const [];
+    }
+    final headers = await LegadoRuleEngine.evalHeaderAsync(
+      source,
+      cookieJar: http.cookieJar,
+    );
+    final response = await http.request(
+      renderedSearchUrl,
+      baseUrl: source.bookSourceUrl,
+      sourceHeaders: headers,
+      key: query,
+      page: page,
+      throttleKey: source.bookSourceUrl,
+      concurrentRate: source.concurrentRate,
+    );
+    var ctx = LegadoRuleContext(
       rawBody: response.body,
       baseUrl: response.url,
+      vars: searchVars,
+      source: source,
     );
+    if (rule.init != null && rule.init!.trim().isNotEmpty) {
+      final scoped = await LegadoRuleEngine.selectElementsAsync(
+        ctx,
+        rule.init,
+        source: source,
+        cookieJar: http.cookieJar,
+      );
+      if (scoped.isNotEmpty) ctx = scoped.first;
+    }
     return _parseBookList(
       source: source,
       ctx: ctx,
@@ -311,34 +358,80 @@ class CustomBookSourceRepository extends NovelRepository
     String? coverRule,
     String? bookUrlRule,
   }) async {
-    final elements = LegadoRuleEngine.selectElements(ctx, listRule);
+    final elements = await LegadoRuleEngine.selectElementsAsync(
+      ctx,
+      listRule,
+      source: source,
+      cookieJar: http.cookieJar,
+    );
     final novels = <Novel>[];
     final seenUrls = <String>{};
 
     for (final itemCtx in elements) {
-      final name = LegadoRuleEngine.selectString(itemCtx, nameRule);
-      if (name.isEmpty) continue;
-      var bookUrl = LegadoRuleEngine.selectString(
+      final name = await LegadoRuleEngine.selectStringAsync(
         itemCtx,
-        bookUrlRule,
-        isUrl: true,
+        nameRule,
+        source: source,
+        cookieJar: http.cookieJar,
       );
+      if (name.isEmpty) continue;
+      var bookUrl = '';
+      if (bookUrlRule != null && bookUrlRule.trim().isNotEmpty) {
+        final renderedRule = await LegadoRuleEngine.evalUrlAsync(
+          bookUrlRule,
+          source: source,
+          vars: itemCtx.vars,
+          cookieJar: http.cookieJar,
+          itemCtx: itemCtx,
+        );
+        if (renderedRule == bookUrlRule.trim() ||
+            LegadoRuleEngine.containsJs(bookUrlRule)) {
+          bookUrl = await LegadoRuleEngine.selectStringAsync(
+            itemCtx,
+            bookUrlRule,
+            isUrl: true,
+            source: source,
+            cookieJar: http.cookieJar,
+          );
+        } else {
+          bookUrl = BookSourceHttp.resolveUrl(itemCtx.baseUrl, renderedRule);
+        }
+      }
       if (bookUrl.isEmpty) {
         bookUrl = ctx.baseUrl;
       }
       if (!seenUrls.add(bookUrl)) continue;
 
-      final author = LegadoRuleEngine.selectString(itemCtx, authorRule);
-      final intro = LegadoRuleEngine.selectString(itemCtx, introRule);
-      final kind = LegadoRuleEngine.selectString(itemCtx, kindRule);
-      final lastChapter = LegadoRuleEngine.selectString(
+      final author = await LegadoRuleEngine.selectStringAsync(
+        itemCtx,
+        authorRule,
+        source: source,
+        cookieJar: http.cookieJar,
+      );
+      final intro = await LegadoRuleEngine.selectStringAsync(
+        itemCtx,
+        introRule,
+        source: source,
+        cookieJar: http.cookieJar,
+      );
+      final kind = await LegadoRuleEngine.selectStringAsync(
+        itemCtx,
+        kindRule,
+        source: source,
+        cookieJar: http.cookieJar,
+      );
+      final lastChapter = await LegadoRuleEngine.selectStringAsync(
         itemCtx,
         lastChapterRule,
+        source: source,
+        cookieJar: http.cookieJar,
       );
-      final coverUrl = LegadoRuleEngine.selectString(
+      final coverUrl = await LegadoRuleEngine.selectStringAsync(
         itemCtx,
         coverRule,
         isUrl: true,
+        source: source,
+        cookieJar: http.cookieJar,
       );
 
       final novel = await registry.registerOrUpdate(
@@ -352,6 +445,9 @@ class CustomBookSourceRepository extends NovelRepository
         coverUrl: coverUrl,
         lastUpdate: lastChapter,
       );
+      if (itemCtx.vars.isNotEmpty) {
+        _varsForBook(novel.id).addAll(itemCtx.vars);
+      }
       novels.add(novel);
     }
     return novels;
@@ -401,37 +497,84 @@ class CustomBookSourceRepository extends NovelRepository
       return record.toNovel();
     }
 
+    final headers = await LegadoRuleEngine.evalHeaderAsync(
+      source,
+      cookieJar: http.cookieJar,
+    );
     final response = await http.request(
       record.bookUrl,
       baseUrl: source.bookSourceUrl,
-      sourceHeaders: source.parsedHeaders,
+      sourceHeaders: headers,
+      throttleKey: source.bookSourceUrl,
+      concurrentRate: source.concurrentRate,
     );
+    final bookInfoMap = <String, Object?>{
+      'name': record.title,
+      'author': record.author,
+      'bookUrl': record.bookUrl,
+      'tocUrl': record.tocUrl ?? '',
+      'origin': record.sourceUrl,
+    };
     var ctx = LegadoRuleContext(
       rawBody: response.body,
       baseUrl: response.url,
+      vars: _varsForBook(novel.id),
+      source: source,
+      bookInfo: bookInfoMap,
     );
     if (infoRule.init != null && infoRule.init!.trim().isNotEmpty) {
-      final scoped = LegadoRuleEngine.selectElements(ctx, infoRule.init);
+      final scoped = await LegadoRuleEngine.selectElementsAsync(
+        ctx,
+        infoRule.init,
+        source: source,
+        cookieJar: http.cookieJar,
+      );
       if (scoped.isNotEmpty) ctx = scoped.first;
     }
 
-    final name = LegadoRuleEngine.selectString(ctx, infoRule.name);
-    final author = LegadoRuleEngine.selectString(ctx, infoRule.author);
-    final intro = LegadoRuleEngine.selectString(ctx, infoRule.intro);
-    final kind = LegadoRuleEngine.selectString(ctx, infoRule.kind);
-    final lastChapter = LegadoRuleEngine.selectString(
+    final name = await LegadoRuleEngine.selectStringAsync(
+      ctx,
+      infoRule.name,
+      source: source,
+      cookieJar: http.cookieJar,
+    );
+    final author = await LegadoRuleEngine.selectStringAsync(
+      ctx,
+      infoRule.author,
+      source: source,
+      cookieJar: http.cookieJar,
+    );
+    final intro = await LegadoRuleEngine.selectStringAsync(
+      ctx,
+      infoRule.intro,
+      source: source,
+      cookieJar: http.cookieJar,
+    );
+    final kind = await LegadoRuleEngine.selectStringAsync(
+      ctx,
+      infoRule.kind,
+      source: source,
+      cookieJar: http.cookieJar,
+    );
+    final lastChapter = await LegadoRuleEngine.selectStringAsync(
       ctx,
       infoRule.lastChapter,
+      source: source,
+      cookieJar: http.cookieJar,
     );
-    final coverUrl = LegadoRuleEngine.selectString(
+    final coverUrl = await LegadoRuleEngine.selectStringAsync(
       ctx,
       infoRule.coverUrl,
       isUrl: true,
+      source: source,
+      cookieJar: http.cookieJar,
     );
-    final tocUrl = LegadoRuleEngine.selectString(
+    final tocUrl = await LegadoRuleEngine.selectStringAsync(
       ctx,
       infoRule.tocUrl,
       isUrl: true,
+      source: source,
+      cookieJar: http.cookieJar,
     );
 
     return registry.registerOrUpdate(
@@ -475,6 +618,18 @@ class CustomBookSourceRepository extends NovelRepository
     final visitedPages = <String>{};
     String? nextUrl = startUrl;
     var pageCount = 0;
+    final headers = await LegadoRuleEngine.evalHeaderAsync(
+      source,
+      cookieJar: http.cookieJar,
+    );
+    final bookVars = _varsForBook(id);
+    final bookInfoMap = <String, Object?>{
+      'name': record.title,
+      'author': record.author,
+      'bookUrl': record.bookUrl,
+      'tocUrl': startUrl,
+      'origin': record.sourceUrl,
+    };
 
     while (nextUrl != null &&
         nextUrl.isNotEmpty &&
@@ -484,34 +639,73 @@ class CustomBookSourceRepository extends NovelRepository
       final response = await http.request(
         nextUrl,
         baseUrl: source.bookSourceUrl,
-        sourceHeaders: source.parsedHeaders,
+        sourceHeaders: headers,
+        throttleKey: source.bookSourceUrl,
+        concurrentRate: source.concurrentRate,
       );
+      var pageBody = response.body;
+      if (tocRule.preUpdateJs != null &&
+          tocRule.preUpdateJs!.trim().isNotEmpty) {
+        final preCtx = LegadoRuleContext(
+          rawBody: pageBody,
+          baseUrl: response.url,
+          vars: bookVars,
+          source: source,
+          bookInfo: bookInfoMap,
+        );
+        final preOut = await LegadoRuleEngine.selectStringAsync(
+          preCtx,
+          tocRule.preUpdateJs,
+          source: source,
+          cookieJar: http.cookieJar,
+        );
+        if (preOut.isNotEmpty) pageBody = preOut;
+      }
       final ctx = LegadoRuleContext(
-        rawBody: response.body,
+        rawBody: pageBody,
         baseUrl: response.url,
+        vars: bookVars,
+        source: source,
+        bookInfo: bookInfoMap,
       );
-      final chapterContexts = LegadoRuleEngine.selectElements(
+      final chapterContexts = await LegadoRuleEngine.selectElementsAsync(
         ctx,
         tocRule.chapterList,
+        source: source,
+        cookieJar: http.cookieJar,
       );
       for (final chCtx in chapterContexts) {
-        final title = LegadoRuleEngine.selectString(chCtx, tocRule.chapterName);
-        final url = LegadoRuleEngine.selectString(
+        final title = await LegadoRuleEngine.selectStringAsync(
+          chCtx,
+          tocRule.chapterName,
+          source: source,
+          cookieJar: http.cookieJar,
+        );
+        final url = await LegadoRuleEngine.selectStringAsync(
           chCtx,
           tocRule.chapterUrl,
           isUrl: true,
+          source: source,
+          cookieJar: http.cookieJar,
         );
         final isVolumeFlag = tocRule.isVolume != null &&
                 tocRule.isVolume!.trim().isNotEmpty
             ? _isTruthy(
-                LegadoRuleEngine.selectString(chCtx, tocRule.isVolume),
+                await LegadoRuleEngine.selectStringAsync(
+                  chCtx,
+                  tocRule.isVolume,
+                  source: source,
+                  cookieJar: http.cookieJar,
+                ),
               )
             : false;
         if (title.isEmpty && url.isEmpty) continue;
         final treatAsVolume = isVolumeFlag || url.isEmpty;
         items.add((
           title: title,
-          url: treatAsVolume && url.isEmpty ? '' : (url.isEmpty ? response.url : url),
+          url: treatAsVolume && url.isEmpty
+              ? ''
+              : (url.isEmpty ? response.url : url),
           isVolume: treatAsVolume,
         ));
       }
@@ -519,10 +713,12 @@ class CustomBookSourceRepository extends NovelRepository
       if (tocRule.nextTocUrl == null || tocRule.nextTocUrl!.trim().isEmpty) {
         nextUrl = null;
       } else {
-        final candidate = LegadoRuleEngine.selectString(
+        final candidate = await LegadoRuleEngine.selectStringAsync(
           ctx,
           tocRule.nextTocUrl,
           isUrl: true,
+          source: source,
+          cookieJar: http.cookieJar,
         );
         nextUrl = candidate.isEmpty || visitedPages.contains(candidate)
             ? null
@@ -569,6 +765,23 @@ class CustomBookSourceRepository extends NovelRepository
     final visitedPages = <String>{};
     String? nextUrl = chapterUrl;
     var pageCount = 0;
+    final headers = await LegadoRuleEngine.evalHeaderAsync(
+      source,
+      cookieJar: http.cookieJar,
+    );
+    final bookVars = _varsForBook(novelId);
+    final bookInfoMap = <String, Object?>{
+      'name': record.title,
+      'author': record.author,
+      'bookUrl': record.bookUrl,
+      'tocUrl': record.tocUrl ?? '',
+      'origin': record.sourceUrl,
+    };
+    final chapterInfoMap = <String, Object?>{
+      'title': chapter.title,
+      'url': chapterUrl,
+      'index': chapter.id,
+    };
 
     while (nextUrl != null &&
         nextUrl.isNotEmpty &&
@@ -579,15 +792,27 @@ class CustomBookSourceRepository extends NovelRepository
         nextUrl,
         baseUrl: source.bookSourceUrl,
         sourceHeaders: {
-          ...source.parsedHeaders,
+          ...headers,
           'Referer': record.bookUrl,
         },
+        throttleKey: source.bookSourceUrl,
+        concurrentRate: source.concurrentRate,
       );
       final ctx = LegadoRuleContext(
         rawBody: response.body,
         baseUrl: response.url,
+        vars: bookVars,
+        source: source,
+        bookInfo: bookInfoMap,
+        chapterInfo: chapterInfoMap,
       );
-      final rawHtml = LegadoRuleEngine.selectString(ctx, contentRule.content);
+      final rawHtml = await LegadoRuleEngine.selectStringAsync(
+        ctx,
+        contentRule.content,
+        source: source,
+        cookieJar: http.cookieJar,
+        title: chapter.title,
+      );
       final formatted = LegadoRuleEngine.formatChapterContent(
         rawHtml,
         baseUrl: response.url,
@@ -601,10 +826,13 @@ class CustomBookSourceRepository extends NovelRepository
           contentRule.nextContentUrl!.trim().isEmpty) {
         nextUrl = null;
       } else {
-        final candidate = LegadoRuleEngine.selectString(
+        final candidate = await LegadoRuleEngine.selectStringAsync(
           ctx,
           contentRule.nextContentUrl,
           isUrl: true,
+          source: source,
+          cookieJar: http.cookieJar,
+          title: chapter.title,
         );
         nextUrl = candidate.isEmpty || visitedPages.contains(candidate)
             ? null
@@ -659,6 +887,7 @@ class CustomBookSourceRepository extends NovelRepository
   ) async {
     final watch = Stopwatch()..start();
     final query = keyword.trim().isEmpty ? '我的' : keyword.trim();
+    var stage = '搜索阶段';
     try {
       if (!source.hasSearch) {
         throw const FormatException('该书源未配置有效的 searchUrl 或 ruleSearch.bookList');
@@ -671,12 +900,15 @@ class CustomBookSourceRepository extends NovelRepository
           keyword: query,
           searchCount: 0,
           elapsedMs: watch.elapsedMilliseconds,
-          error: '搜索返回 0 条结果',
+          error: '搜索阶段：返回 0 条结果',
         );
       }
+      stage = '详情阶段';
       final first = books.first;
       final detailed = await detail(first);
+      stage = '目录阶段';
       final toc = await chapters(detailed.id);
+      stage = '正文阶段';
       String? preview;
       if (toc.isNotEmpty) {
         final body = await chapterContent(detailed.id, toc.first);
@@ -700,18 +932,19 @@ class CustomBookSourceRepository extends NovelRepository
         keyword: query,
         searchCount: 0,
         elapsedMs: watch.elapsedMilliseconds,
-        error: error.message,
+        error: '$stage：${error.message}',
         needsVerification: true,
         failedUrl: error.url,
       );
     } catch (error) {
       watch.stop();
+      final msg = error is FormatException ? error.message : error.toString();
       return BookSourceTestReport(
         sourceName: source.bookSourceName,
         keyword: query,
         searchCount: 0,
         elapsedMs: watch.elapsedMilliseconds,
-        error: error is FormatException ? error.message : error.toString(),
+        error: '$stage：$msg',
       );
     }
   }

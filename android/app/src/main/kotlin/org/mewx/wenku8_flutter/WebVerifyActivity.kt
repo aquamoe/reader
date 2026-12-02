@@ -1,19 +1,24 @@
 package org.mewx.wenku8_flutter
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -23,6 +28,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * Visible WebView activity allowing the user to complete manual verification,
@@ -34,6 +40,7 @@ class WebVerifyActivity : Activity() {
     private var urlLabel: TextView? = null
     private var initialUrl: String = ""
     private var finishedWithResult = false
+    private var lastCopiedText: String? = null
 
     companion object {
         const val EXTRA_URL = "url"
@@ -45,6 +52,72 @@ class WebVerifyActivity : Activity() {
         const val EXTRA_USER_AGENT = "userAgent"
         const val EXTRA_FINAL_URL = "finalUrl"
         const val EXTRA_IMPORTED_URL = "importedUrl"
+
+        private const val IMPORT_BRIDGE_JS = """
+            (function() {
+              if (window.__wenkuHooked) return;
+              window.__wenkuHooked = true;
+              var origOpen = window.open;
+              window.open = function(url, target, features) {
+                try {
+                  var s = String(url || '').trim();
+                  var low = s.toLowerCase();
+                  if (low.indexOf('legado://') === 0 || low.indexOf('yuedu://') === 0) {
+                    if (window.__wenkuImport) window.__wenkuImport.onImportUrl(s);
+                    return null;
+                  }
+                } catch (e) {}
+                return origOpen ? origOpen.apply(this, arguments) : null;
+              };
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                var origWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                  try {
+                    if (window.__wenkuImport && text) window.__wenkuImport.onCopyText(String(text));
+                  } catch (e) {}
+                  return origWrite(text).catch(function() { return Promise.resolve(); });
+                };
+              }
+            })();
+        """
+    }
+
+    private inner class ImportJsBridge {
+        @JavascriptInterface
+        fun onImportUrl(url: String?) {
+            val clean = url?.trim().orEmpty()
+            if (clean.isEmpty()) return
+            runOnUiThread {
+                finishWithResult(clean)
+            }
+        }
+
+        @JavascriptInterface
+        fun onCopyText(text: String?) {
+            val clean = text?.trim().orEmpty()
+            if (clean.isEmpty()) return
+            lastCopiedText = clean
+            runOnUiThread {
+                runCatching {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("legado", clean))
+                }
+                val low = clean.lowercase()
+                if (low.startsWith("legado://") ||
+                    low.startsWith("yuedu://") ||
+                    low.startsWith("http://") ||
+                    low.startsWith("https://") ||
+                    clean.startsWith("[") ||
+                    clean.startsWith("{")
+                ) {
+                    Toast.makeText(
+                        this@WebVerifyActivity,
+                        "已捕获复制内容，可点右上角「导入剪贴板」",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +142,7 @@ class WebVerifyActivity : Activity() {
         val textColor = if (night) Color.parseColor("#F2F2F4") else Color.parseColor("#1A1A1D")
         val subColor = if (night) Color.parseColor("#A0A0AA") else Color.parseColor("#666670")
         val accentColor = if (night) Color.parseColor("#6EA8FE") else Color.parseColor("#2B5F9E")
+        val secondaryBtnColor = if (night) Color.parseColor("#2B2B32") else Color.parseColor("#ECECF0")
 
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -83,7 +157,7 @@ class WebVerifyActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(barColor)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(6), dp(6), dp(8), dp(6))
             minimumHeight = dp(52)
         }
 
@@ -92,9 +166,9 @@ class WebVerifyActivity : Activity() {
             setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             background = ColorDrawable(Color.TRANSPARENT)
-            minimumWidth = dp(40)
-            minWidth = dp(40)
-            setPadding(dp(8), 0, dp(8), 0)
+            minimumWidth = dp(36)
+            minWidth = dp(36)
+            setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener {
                 setResult(RESULT_CANCELED)
                 finish()
@@ -103,12 +177,12 @@ class WebVerifyActivity : Activity() {
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), 0, dp(8), 0)
+            setPadding(dp(4), 0, dp(6), 0)
         }
         val titleView = TextView(this).apply {
             text = pageTitle
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -127,11 +201,23 @@ class WebVerifyActivity : Activity() {
             setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             background = ColorDrawable(Color.TRANSPARENT)
-            minimumWidth = dp(40)
-            minWidth = dp(40)
-            setPadding(dp(8), 0, dp(8), 0)
+            minimumWidth = dp(36)
+            minWidth = dp(36)
+            setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener { webView?.reload() }
         }
+
+        val importClipBtn = if (mode == "browse") {
+            Button(this).apply {
+                text = "导入剪贴板"
+                setTextColor(textColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setBackgroundColor(secondaryBtnColor)
+                isAllCaps = false
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { importFromClipboard() }
+            }
+        } else null
 
         val doneBtn = Button(this).apply {
             text = if (mode == "browse") "完成" else "完成并保存"
@@ -139,14 +225,20 @@ class WebVerifyActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setBackgroundColor(accentColor)
             isAllCaps = false
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { finishWithResult(null) }
         }
 
         topBar.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(refreshBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        topBar.addView(doneBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+        if (importClipBtn != null) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                marginEnd = dp(6)
+            }
+            topBar.addView(importClipBtn, lp)
+        }
+        topBar.addView(doneBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
 
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -167,12 +259,16 @@ class WebVerifyActivity : Activity() {
                 loadWithOverviewMode = true
                 builtInZoomControls = true
                 displayZoomControls = false
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 val customUa = headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
                 if (!customUa.isNullOrBlank()) {
                     userAgentString = customUa
                 }
             }
+
+            addJavascriptInterface(ImportJsBridge(), "__wenkuImport")
 
             if (!initialCookie.isNullOrBlank()) {
                 for (pair in initialCookie.split(';')) {
@@ -195,6 +291,33 @@ class WebVerifyActivity : Activity() {
                         titleView.text = title
                     }
                 }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?,
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val helper = WebView(this@WebVerifyActivity).apply {
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                val uri = req?.url ?: return false
+                                return handlePopupUri(this@apply, uri)
+                            }
+
+                            @Suppress("DEPRECATION")
+                            @Deprecated("Deprecated in Java")
+                            override fun shouldOverrideUrlLoading(v: WebView?, targetUrl: String?): Boolean {
+                                val uri = targetUrl?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return false
+                                return handlePopupUri(this@apply, uri)
+                            }
+                        }
+                    }
+                    transport.webView = helper
+                    resultMsg.sendToTarget()
+                    return true
+                }
             }
 
             webViewClient = object : WebViewClient() {
@@ -210,10 +333,15 @@ class WebVerifyActivity : Activity() {
                     return handleCustomUri(parsed)
                 }
 
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    view?.evaluateJavascript(IMPORT_BRIDGE_JS, null)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!url.isNullOrBlank()) {
                         urlLabel?.text = url
                     }
+                    view?.evaluateJavascript(IMPORT_BRIDGE_JS, null)
                     CookieManager.getInstance().flush()
                 }
             }
@@ -231,6 +359,42 @@ class WebVerifyActivity : Activity() {
         root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)))
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+    }
+
+    private fun handlePopupUri(helper: WebView, uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "legado" || scheme == "yuedu") {
+            finishWithResult(uri.toString())
+            helper.destroy()
+            return true
+        }
+        if (scheme == "http" || scheme == "https") {
+            webView?.loadUrl(uri.toString())
+            helper.destroy()
+            return true
+        }
+        helper.destroy()
+        return true
+    }
+
+    private fun importFromClipboard() {
+        val clipText = runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        }.getOrNull()
+        val candidate = clipText?.takeIf { it.isNotEmpty() } ?: lastCopiedText?.trim().orEmpty()
+        val low = candidate.lowercase()
+        if (low.startsWith("legado://") ||
+            low.startsWith("yuedu://") ||
+            low.startsWith("http://") ||
+            low.startsWith("https://") ||
+            candidate.startsWith("[") ||
+            candidate.startsWith("{")
+        ) {
+            finishWithResult(candidate)
+        } else {
+            Toast.makeText(this, "剪贴板中未检测到书源链接或 JSON", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun handleCustomUri(uri: Uri): Boolean {
