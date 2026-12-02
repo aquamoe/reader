@@ -288,6 +288,7 @@ class LegadoBookSource {
     this.enabled = true,
     this.customOrder = 0,
     this.header,
+    this.loginUrl,
     this.searchUrl,
     this.exploreUrl,
     this.bookUrlPattern,
@@ -307,6 +308,7 @@ class LegadoBookSource {
   final bool enabled;
   final int customOrder;
   final String? header;
+  final String? loginUrl;
   final String? searchUrl;
   final String? exploreUrl;
   final String? bookUrlPattern;
@@ -361,6 +363,7 @@ class LegadoBookSource {
     bool? enabled,
     int? customOrder,
     String? header,
+    String? loginUrl,
     String? searchUrl,
     String? exploreUrl,
     String? bookUrlPattern,
@@ -379,6 +382,7 @@ class LegadoBookSource {
     enabled: enabled ?? this.enabled,
     customOrder: customOrder ?? this.customOrder,
     header: header ?? this.header,
+    loginUrl: loginUrl ?? this.loginUrl,
     searchUrl: searchUrl ?? this.searchUrl,
     exploreUrl: exploreUrl ?? this.exploreUrl,
     bookUrlPattern: bookUrlPattern ?? this.bookUrlPattern,
@@ -414,6 +418,7 @@ class LegadoBookSource {
       enabled: _asBool(json['enabled'] ?? json['enable'], fallback: true),
       customOrder: _asInt(json['customOrder']),
       header: headerText,
+      loginUrl: _asNullableString(json['loginUrl'])?.trim(),
       searchUrl: _asNullableString(json['searchUrl']),
       exploreUrl: _asNullableString(json['exploreUrl']),
       bookUrlPattern: _asNullableString(json['bookUrlPattern']),
@@ -445,6 +450,7 @@ class LegadoBookSource {
     'enabled': enabled,
     'customOrder': customOrder,
     if (header != null && header!.isNotEmpty) 'header': header,
+    if (loginUrl != null && loginUrl!.isNotEmpty) 'loginUrl': loginUrl,
     if (searchUrl != null && searchUrl!.isNotEmpty) 'searchUrl': searchUrl,
     if (exploreUrl != null && exploreUrl!.isNotEmpty) 'exploreUrl': exploreUrl,
     if (bookUrlPattern != null && bookUrlPattern!.isNotEmpty)
@@ -497,6 +503,62 @@ class LegadoBookSource {
     }
     return parsed;
   }
+}
+
+/// Parses `legado://import/...` or `yuedu://import/...` deep links into
+/// `{kind: 'bookSource'|'rssSource'|'auto', url: 'https://...'}`.
+({String kind, String url})? unwrapLegadoImportUrl(String raw) {
+  final trimmed = raw.trim();
+  final lower = trimmed.toLowerCase();
+  if (!lower.startsWith('legado://') && !lower.startsWith('yuedu://')) {
+    return null;
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return null;
+  final src = uri.queryParameters['src']?.trim() ?? '';
+  if (src.isEmpty) return null;
+  final path = '${uri.host}${uri.path}'.toLowerCase();
+  final kind = path.contains('rsssource')
+      ? 'rssSource'
+      : path.contains('booksource')
+      ? 'bookSource'
+      : 'auto';
+  return (kind: kind, url: src);
+}
+
+/// Inspects JSON text to detect whether it contains book sources or RSS sources.
+String detectLegadoJsonKind(String rawJson) {
+  final trimmed = rawJson.trim();
+  if (trimmed.isEmpty) return 'unknown';
+  try {
+    final decoded = jsonDecode(trimmed);
+    final items = <Object?>[];
+    if (decoded is List) {
+      items.addAll(decoded);
+    } else if (decoded is Map) {
+      if (decoded['bookSourceUrl'] != null || decoded['sourceUrl'] != null) {
+        items.add(decoded);
+      } else if (decoded['sources'] is List) {
+        items.addAll(decoded['sources'] as List);
+      } else if (decoded['data'] is List) {
+        items.addAll(decoded['data'] as List);
+      }
+    }
+    for (final item in items) {
+      if (item is! Map) continue;
+      if (item['bookSourceUrl'] != null &&
+          item['bookSourceUrl'].toString().trim().isNotEmpty) {
+        return 'bookSource';
+      }
+      if (item['sourceUrl'] != null &&
+          item['sourceUrl'].toString().trim().isNotEmpty) {
+        return 'rssSource';
+      }
+    }
+  } on FormatException {
+    return 'unknown';
+  }
+  return 'unknown';
 }
 
 const String sampleLegadoBookSourceTemplate = '''[

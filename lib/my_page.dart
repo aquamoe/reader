@@ -17,6 +17,7 @@ import 'updates/update_page.dart';
 import 'wenku_features.dart';
 import 'book_source/book_source_page.dart';
 import 'book_source/book_source_scope.dart';
+import 'book_source/rss_source_page.dart';
 
 class MyPage extends StatelessWidget {
   const MyPage({
@@ -181,14 +182,43 @@ class MyPage extends StatelessWidget {
                       key: const ValueKey('my-book-sources'),
                       title: '书源管理',
                       subtitle: all.isEmpty
-                          ? '导入 Legado 格式 JSON 自定义书源'
+                          ? '导入 Legado 格式 JSON 自定义书源（支持批量删与网页验证）'
                           : '已启用 ${enabled.length} / ${all.length} 个书源',
                       icon: CupertinoIcons.globe,
                       onTap: () => pushNovelPage<void>(
                         context,
                         BookSourcePage(
                           store: sourceScope.store,
+                          rssStore: sourceScope.rssStore,
+                          cookieJar: sourceScope.cookieJar,
                           repository: sourceScope.repository,
+                          reduceMotion: state.reduceMotion,
+                        ),
+                        reduceMotion: state.reduceMotion,
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+                AnimatedBuilder(
+                  animation: sourceScope.rssStore,
+                  builder: (context, _) {
+                    final allRss = sourceScope.rssStore.sources;
+                    final enabledRss = sourceScope.rssStore.enabledSources;
+                    return FeatureEntry(
+                      key: const ValueKey('my-rss-sources'),
+                      title: '订阅源',
+                      subtitle: allRss.isEmpty
+                          ? '导入 Legado 订阅源（RSS / 网页源 / legado:// 一键导入）'
+                          : '已启用 ${enabledRss.length} / ${allRss.length} 个订阅源',
+                      icon: CupertinoIcons.news,
+                      onTap: () => pushNovelPage<void>(
+                        context,
+                        RssSourcePage(
+                          rssStore: sourceScope.rssStore,
+                          bookStore: sourceScope.store,
+                          repository: sourceScope.repository,
+                          cookieJar: sourceScope.cookieJar,
                           reduceMotion: state.reduceMotion,
                         ),
                         reduceMotion: state.reduceMotion,

@@ -194,6 +194,48 @@ abstract final class LocalPlatform {
       return null;
     }
   }
+
+  static Future<WebViewSessionResult?> openWebView({
+    required String url,
+    String? title,
+    Map<String, String>? headers,
+    String? initialCookie,
+    String mode = 'verify',
+  }) async {
+    if (!android) return null;
+    try {
+      final raw = await channel.invokeMapMethod<String, dynamic>('openWebView', {
+        'url': url,
+        'title': ?title,
+        'headers': ?headers,
+        'initialCookie': ?initialCookie,
+        'mode': mode,
+      });
+      if (raw == null) return null;
+      return WebViewSessionResult(
+        cookies: raw['cookies'] as String? ?? '',
+        userAgent: raw['userAgent'] as String? ?? '',
+        finalUrl: raw['finalUrl'] as String? ?? url,
+        importedUrl: raw['importedUrl'] as String?,
+      );
+    } on MissingPluginException {
+      return null;
+    }
+  }
+}
+
+class WebViewSessionResult {
+  const WebViewSessionResult({
+    required this.cookies,
+    required this.userAgent,
+    required this.finalUrl,
+    this.importedUrl,
+  });
+
+  final String cookies;
+  final String userAgent;
+  final String finalUrl;
+  final String? importedUrl;
 }
 
 /// Route/lifecycle notifications rebuild only this zero-size binding, not the

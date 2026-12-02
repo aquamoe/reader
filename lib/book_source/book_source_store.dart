@@ -40,6 +40,20 @@ class BookSourceStore extends ChangeNotifier {
   List<LegadoBookSource> get enabledSources =>
       List.unmodifiable(sources.where((s) => s.enabled));
 
+  List<String> get groups {
+    final set = <String>{};
+    for (final source in _sources.values) {
+      final raw = source.bookSourceGroup;
+      if (raw == null || raw.trim().isEmpty) continue;
+      for (final part in raw.split(RegExp(r'[,，;；]+'))) {
+        final clean = part.trim();
+        if (clean.isNotEmpty) set.add(clean);
+      }
+    }
+    final list = set.toList()..sort();
+    return List.unmodifiable(list);
+  }
+
   LegadoBookSource? byUrl(String url) => _sources[normalizeSourceKey(url)];
 
   static String normalizeSourceKey(String url) {
@@ -127,12 +141,16 @@ class BookSourceStore extends ChangeNotifier {
     String url, {
     BookSourceHttp? http,
   }) async {
-    final trimmed = url.trim();
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+    var target = url.trim();
+    final unwrapped = unwrapLegadoImportUrl(target);
+    if (unwrapped != null) {
+      target = unwrapped.url;
+    }
+    if (!target.startsWith('http://') && !target.startsWith('https://')) {
       throw const FormatException('请输入以 http:// 或 https:// 开头的书源链接');
     }
     final client = http ?? BookSourceHttp();
-    final response = await client.request(trimmed, baseUrl: trimmed);
+    final response = await client.request(target, baseUrl: target);
     return importJson(response.body);
   }
 
@@ -142,6 +160,22 @@ class BookSourceStore extends ChangeNotifier {
     final existing = _sources[key];
     if (existing == null || existing.enabled == enabled) return;
     _sources[key] = existing.copyWith(enabled: enabled);
+    await _persist();
+    _changed();
+  }
+
+  Future<void> setManyEnabled(Iterable<String> sourceUrls, bool enabled) async {
+    await load();
+    var changed = false;
+    for (final url in sourceUrls) {
+      final key = normalizeSourceKey(url);
+      final existing = _sources[key];
+      if (existing != null && existing.enabled != enabled) {
+        _sources[key] = existing.copyWith(enabled: enabled);
+        changed = true;
+      }
+    }
+    if (!changed) return;
     await _persist();
     _changed();
   }
@@ -168,6 +202,21 @@ class BookSourceStore extends ChangeNotifier {
     _changed();
   }
 
+  Future<int> removeMany(Iterable<String> sourceUrls) async {
+    await load();
+    var removed = 0;
+    for (final url in sourceUrls) {
+      final key = normalizeSourceKey(url);
+      if (_sources.remove(key) != null) {
+        removed++;
+      }
+    }
+    if (removed == 0) return 0;
+    await _persist();
+    _changed();
+    return removed;
+  }
+
   Future<void> clearAll() async {
     await load();
     if (_sources.isEmpty) return;
@@ -178,6 +227,17 @@ class BookSourceStore extends ChangeNotifier {
 
   String exportJson({bool pretty = true}) {
     final list = [for (final s in sources) s.toJson()];
+    return pretty
+        ? const JsonEncoder.withIndent('  ').convert(list)
+        : jsonEncode(list);
+  }
+
+  String exportSelectedJson(Iterable<String> sourceUrls, {bool pretty = true}) {
+    final keys = {for (final u in sourceUrls) normalizeSourceKey(u)};
+    final list = [
+      for (final s in sources)
+        if (keys.contains(normalizeSourceKey(s.bookSourceUrl))) s.toJson(),
+    ];
     return pretty
         ? const JsonEncoder.withIndent('  ').convert(list)
         : jsonEncode(list);

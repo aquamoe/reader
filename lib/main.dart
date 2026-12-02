@@ -52,10 +52,13 @@ import 'reading_statistics_page.dart';
 import 'reading_moments_ui.dart';
 import 'legacy_cover.dart';
 import 'legacy_transport.dart';
+import 'book_source/book_source_cookie_jar.dart';
+import 'book_source/book_source_http.dart';
 import 'book_source/book_source_scope.dart';
 import 'book_source/book_source_store.dart';
 import 'book_source/custom_book_registry.dart';
 import 'book_source/custom_book_source_repository.dart';
+import 'book_source/rss_source_store.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
@@ -89,10 +92,18 @@ Future<void> main() async {
       ? WenkuAccount()
       : null;
   const fallbackRemote = LegacyWenkuRepository();
+  final BookSourceCookieJar? sourceCookieJar = LocalPlatform.fileActions
+      ? await BookSourceCookieJar.forApp()
+      : null;
+  await sourceCookieJar?.load();
   final BookSourceStore? bookSources = LocalPlatform.fileActions
       ? await BookSourceStore.forApp()
       : null;
   await bookSources?.load();
+  final RssSourceStore? rssSources = LocalPlatform.fileActions
+      ? await RssSourceStore.forApp()
+      : null;
+  await rssSources?.load();
   final CustomBookRegistry? customBooks = LocalPlatform.fileActions
       ? await CustomBookRegistry.forApp()
       : null;
@@ -103,6 +114,7 @@ Future<void> main() async {
           store: bookSources,
           registry: customBooks,
           fallback: fallbackRemote,
+          http: BookSourceHttp(cookieJar: sourceCookieJar),
         )
       : null;
   if (customRepository != null) {
@@ -157,6 +169,8 @@ Future<void> main() async {
       listening: listening,
       network: network,
       bookSources: bookSources,
+      rssSources: rssSources,
+      sourceCookieJar: sourceCookieJar,
       customBooks: customBooks,
       customRepository: customRepository,
       updates: defaultTargetPlatform == TargetPlatform.android
@@ -196,6 +210,8 @@ class NovelApp extends StatefulWidget {
     this.updates,
     this.network,
     this.bookSources,
+    this.rssSources,
+    this.sourceCookieJar,
     this.customBooks,
     this.customRepository,
   });
@@ -207,6 +223,8 @@ class NovelApp extends StatefulWidget {
   final AppUpdates? updates;
   final NetworkStatus? network;
   final BookSourceStore? bookSources;
+  final RssSourceStore? rssSources;
+  final BookSourceCookieJar? sourceCookieJar;
   final CustomBookRegistry? customBooks;
   final CustomBookSourceRepository? customRepository;
   @override
@@ -773,10 +791,14 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
                                       ),
                                     );
                                     if (widget.bookSources != null &&
+                                        widget.rssSources != null &&
+                                        widget.sourceCookieJar != null &&
                                         widget.customBooks != null &&
                                         widget.customRepository != null) {
                                       return BookSourceScope(
                                         store: widget.bookSources!,
+                                        rssStore: widget.rssSources!,
+                                        cookieJar: widget.sourceCookieJar!,
                                         registry: widget.customBooks!,
                                         repository: widget.customRepository!,
                                         child: body,

@@ -25,11 +25,13 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
     private data class Pending(val result: MethodChannel.Result, val export: String?, val legacy: Boolean = false)
     private var pending: Pending? = null
     private var pendingShare: MethodChannel.Result? = null
+    private var pendingWebVerify: MethodChannel.Result? = null
     private var galleryAwaitingPermission: BookImageStore.Image? = null
     private var closed = false
     companion object {
         private const val REQUEST = 8019
         private const val GALLERY_PERMISSION_REQUEST = 8022
+        private const val WEB_VERIFY_REQUEST = 8023
         private const val MAX_BYTES = 4 * 1024 * 1024
     }
 
@@ -213,6 +215,40 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
                 val charset = runCatching { Charset.forName(mapped) }.getOrDefault(Charsets.UTF_8)
                 result.success(text.toByteArray(charset))
             }
+            "openWebView" -> {
+                if (pendingWebVerify != null || closed) {
+                    result.error("busy", "A web verification page is already open", null)
+                    return
+                }
+                val url = call.argument<String>("url")?.trim().orEmpty()
+                if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+                    result.error("input", "请输入有效的 http 或 https 网址", null)
+                    return
+                }
+                val rawHeaders = call.argument<Map<*, *>>("headers")
+                val headers = HashMap<String, String>()
+                if (rawHeaders != null) {
+                    for ((k, v) in rawHeaders) {
+                        val key = k?.toString()?.trim().orEmpty()
+                        if (key.isNotEmpty() && v != null) headers[key] = v.toString()
+                    }
+                }
+                val intent = Intent(activity, WebVerifyActivity::class.java).apply {
+                    putExtra(WebVerifyActivity.EXTRA_URL, url)
+                    putExtra(WebVerifyActivity.EXTRA_TITLE, call.argument<String>("title"))
+                    putExtra(WebVerifyActivity.EXTRA_INITIAL_COOKIE, call.argument<String>("initialCookie"))
+                    putExtra(WebVerifyActivity.EXTRA_MODE, call.argument<String>("mode") ?: "verify")
+                    putExtra(WebVerifyActivity.EXTRA_HEADERS, headers)
+                }
+                pendingWebVerify = result
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, WEB_VERIFY_REQUEST)
+                } catch (_: Exception) {
+                    pendingWebVerify = null
+                    result.error("webview", "无法打开内置浏览器页面", null)
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -249,6 +285,25 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
     }
 
     fun onActivityResult(request: Int, code: Int, data: Intent?): Boolean {
+        if (request == WEB_VERIFY_REQUEST) {
+            val callback = pendingWebVerify
+            pendingWebVerify = null
+            if (callback != null && !closed) {
+                if (code == Activity.RESULT_OK && data != null) {
+                    callback.success(
+                        mapOf(
+                            "cookies" to (data.getStringExtra(WebVerifyActivity.EXTRA_COOKIES) ?: ""),
+                            "userAgent" to (data.getStringExtra(WebVerifyActivity.EXTRA_USER_AGENT) ?: ""),
+                            "finalUrl" to (data.getStringExtra(WebVerifyActivity.EXTRA_FINAL_URL) ?: ""),
+                            "importedUrl" to data.getStringExtra(WebVerifyActivity.EXTRA_IMPORTED_URL),
+                        )
+                    )
+                } else {
+                    callback.success(null)
+                }
+            }
+            return true
+        }
         if (request != REQUEST) return false
         val operation = pending ?: return true
         val uri = data?.data
@@ -366,6 +421,8 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
         pending = null
         pendingShare?.error("closed", "Activity closed", null)
         pendingShare = null
+        pendingWebVerify?.error("closed", "Activity closed", null)
+        pendingWebVerify = null
         galleryAwaitingPermission = null
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         io.shutdown()

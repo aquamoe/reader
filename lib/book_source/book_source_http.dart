@@ -4,6 +4,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../local_platform.dart';
+import 'book_source_cookie_jar.dart';
+
+class BookSourceVerificationRequiredException extends FormatException {
+  const BookSourceVerificationRequiredException({
+    required this.url,
+    required this.statusCode,
+    required String message,
+  }) : super(message);
+
+  final String url;
+  final int statusCode;
+}
 
 class ParsedLegadoUrl {
   const ParsedLegadoUrl({
@@ -90,7 +102,7 @@ class BookSourceHttpResponse {
 }
 
 class BookSourceHttp {
-  BookSourceHttp({HttpClient? client})
+  BookSourceHttp({HttpClient? client, this.cookieJar})
     : _client =
           client ??
           (HttpClient()
@@ -104,6 +116,7 @@ class BookSourceHttp {
   static const maxRedirects = 5;
 
   final HttpClient _client;
+  final BookSourceCookieJar? cookieJar;
 
   static String resolveUrl(String baseUrl, String rawUrl) {
     final trimmed = rawUrl.trim();
@@ -233,13 +246,19 @@ class BookSourceHttp {
       throw FormatException('无效的请求地址: $cleanUrl');
     }
 
+    await cookieJar?.load();
+    final savedUa = cookieJar?.userAgentFor(uri);
     final mergedHeaders = <String, String>{
-      'User-Agent': defaultUserAgent,
+      'User-Agent': savedUa ?? defaultUserAgent,
       'Accept':
           'text/html,application/xhtml+xml,application/xml,application/json,*/*;q=0.8',
       ...sourceHeaders,
       ...parsed.headers,
     };
+    if (savedUa != null && savedUa.isNotEmpty) {
+      _removeHeaderIgnoreCase(mergedHeaders, 'user-agent');
+      mergedHeaders['User-Agent'] = savedUa;
+    }
 
     String? bodyText;
     if (parsed.method == 'POST' && parsed.body != null) {
@@ -270,14 +289,31 @@ class BookSourceHttp {
       charset: parsed.charset,
     );
 
-    if (result.statusCode >= 400) {
-      throw FormatException('站点请求失败（HTTP ${result.statusCode}）');
-    }
     final text = await _decodeResponseBytes(
       result.bytes,
       explicitCharset: parsed.charset,
       contentTypeHeader: result.headers['content-type'],
     );
+    if (result.statusCode == 403 ||
+        result.statusCode == 429 ||
+        result.statusCode == 503) {
+      throw BookSourceVerificationRequiredException(
+        url: result.finalUri.toString(),
+        statusCode: result.statusCode,
+        message:
+            '站点触发安全验证或验证码（HTTP ${result.statusCode}），请点击「网页验证」在内置浏览器中手动完成后重试',
+      );
+    }
+    if (result.statusCode >= 400) {
+      throw FormatException('站点请求失败（HTTP ${result.statusCode}）');
+    }
+    if (_looksLikeVerificationGate(text)) {
+      throw BookSourceVerificationRequiredException(
+        url: result.finalUri.toString(),
+        statusCode: result.statusCode,
+        message: '检测到站点验证码或人机验证页面，请点击「网页验证」在内置浏览器中手动完成后重试',
+      );
+    }
     return BookSourceHttpResponse(
       url: result.finalUri.toString(),
       statusCode: result.statusCode,
@@ -295,11 +331,17 @@ class BookSourceHttp {
     if (uri == null || !['http', 'https'].contains(uri.scheme.toLowerCase())) {
       throw FormatException('无效的图片地址: $clean');
     }
+    await cookieJar?.load();
+    final savedUa = cookieJar?.userAgentFor(uri);
     final mergedHeaders = <String, String>{
-      'User-Agent': defaultUserAgent,
+      'User-Agent': savedUa ?? defaultUserAgent,
       'Accept': 'image/*,*/*;q=0.8',
       ...headers,
     };
+    if (savedUa != null && savedUa.isNotEmpty) {
+      _removeHeaderIgnoreCase(mergedHeaders, 'user-agent');
+      mergedHeaders['User-Agent'] = savedUa;
+    }
     final result = await _sendWithRedirects(
       uri: uri,
       method: 'GET',
@@ -336,7 +378,20 @@ class BookSourceHttp {
             .openUrl(currentMethod, currentUri)
             .timeout(const Duration(seconds: 15));
         request.followRedirects = false;
-        headers.forEach((key, value) {
+        final hopHeaders = Map<String, String>.from(headers);
+        final jarCookie = cookieJar?.cookieHeaderFor(currentUri) ?? '';
+        if (jarCookie.isNotEmpty) {
+          final existingKey = hopHeaders.keys
+              .where((k) => k.toLowerCase() == 'cookie')
+              .firstOrNull;
+          final existingVal = existingKey != null ? hopHeaders[existingKey]! : '';
+          if (existingKey != null) hopHeaders.remove(existingKey);
+          hopHeaders['Cookie'] = BookSourceCookieJar.mergeCookieHeaders(
+            existingVal,
+            jarCookie,
+          );
+        }
+        hopHeaders.forEach((key, value) {
           if (key.trim().isNotEmpty) {
             request.headers.set(key.trim(), value);
           }
@@ -348,6 +403,10 @@ class BookSourceHttp {
         final response = await request.close().timeout(
           const Duration(seconds: 20),
         );
+        final setCookies = response.headers[HttpHeaders.setCookieHeader];
+        if (setCookies != null && setCookies.isNotEmpty && cookieJar != null) {
+          await cookieJar!.captureResponseCookies(currentUri, setCookies);
+        }
         if (const [301, 302, 303, 307, 308].contains(response.statusCode)) {
           await response.drain<void>();
           final location = response.headers.value(HttpHeaders.locationHeader);
@@ -387,6 +446,55 @@ class BookSourceHttp {
       }
     }
     throw const FormatException('重定向次数过多');
+  }
+
+  static void _removeHeaderIgnoreCase(Map<String, String> headers, String name) {
+    final target = name.toLowerCase();
+    headers.removeWhere((k, _) => k.toLowerCase() == target);
+  }
+
+  static bool _looksLikeVerificationGate(String body) {
+    if (body.isEmpty || body.length > 90000) return false;
+    final trimmed = body.trimLeft();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) return false;
+    final lower = body.toLowerCase();
+    if (!lower.contains('<html') && !lower.contains('<title')) return false;
+
+    final titleMatch = RegExp(
+      r'<title[^>]*>([\s\S]*?)</title>',
+      caseSensitive: false,
+    ).firstMatch(lower);
+    final title = titleMatch?.group(1) ?? '';
+    const titleSignals = [
+      'just a moment',
+      'attention required',
+      'access denied',
+      'ddos-guard',
+      'security check',
+      '人机验证',
+      '安全验证',
+      '滑动验证',
+      '请输入验证码',
+      '访问验证',
+    ];
+    for (final signal in titleSignals) {
+      if (title.contains(signal)) return true;
+    }
+
+    const challengeSignals = [
+      'cf-browser-verification',
+      'challenge-platform',
+      'challenges.cloudflare.com/turnstile',
+      'g-recaptcha',
+      'h-captcha',
+      'geetest_challenge',
+      '_cf_chl_opt',
+    ];
+    final hasChallengeMarker = challengeSignals.any(lower.contains);
+    if (hasChallengeMarker && !lower.contains('</p>')) {
+      return true;
+    }
+    return false;
   }
 
   Future<List<int>> _encodeBody(String body, String? charset) async {

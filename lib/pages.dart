@@ -1034,6 +1034,8 @@ class DiscoverPage extends StatelessWidget {
               context,
               BookSourcePage(
                 store: sourceScope.store,
+                rssStore: sourceScope.rssStore,
+                cookieJar: sourceScope.cookieJar,
                 repository: sourceScope.repository,
                 reduceMotion: state.reduceMotion,
               ),

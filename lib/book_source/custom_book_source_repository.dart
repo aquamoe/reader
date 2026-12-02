@@ -24,6 +24,8 @@ class BookSourceTestReport {
     this.chapterCount = 0,
     this.contentPreview,
     this.error,
+    this.needsVerification = false,
+    this.failedUrl,
   });
 
   final String sourceName;
@@ -35,6 +37,8 @@ class BookSourceTestReport {
   final int chapterCount;
   final String? contentPreview;
   final String? error;
+  final bool needsVerification;
+  final String? failedUrl;
 
   bool get success => error == null && searchCount > 0;
 }
@@ -201,6 +205,14 @@ class CustomBookSourceRepository extends NovelRepository
     );
 
     if (results.isEmpty && firstError != null) {
+      if (firstError is BookSourceVerificationRequiredException) {
+        final v = firstError as BookSourceVerificationRequiredException;
+        throw BookSourceVerificationRequiredException(
+          url: v.url,
+          statusCode: v.statusCode,
+          message: '书源触发验证码或安全验证（${v.statusCode}），请前往「我的 → 书源管理」对应书源点击「验证/Cookie」完成人机验证后重试',
+        );
+      }
       if (firstError is FormatException) throw firstError!;
       throw FormatException('搜索失败：${firstError.toString()}');
     }
@@ -680,6 +692,17 @@ class CustomBookSourceRepository extends NovelRepository
         firstBookAuthor: detailed.author,
         chapterCount: toc.length,
         contentPreview: preview,
+      );
+    } on BookSourceVerificationRequiredException catch (error) {
+      watch.stop();
+      return BookSourceTestReport(
+        sourceName: source.bookSourceName,
+        keyword: query,
+        searchCount: 0,
+        elapsedMs: watch.elapsedMilliseconds,
+        error: error.message,
+        needsVerification: true,
+        failedUrl: error.url,
       );
     } catch (error) {
       watch.stop();
