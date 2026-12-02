@@ -13,6 +13,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.Executors
 import java.io.File
@@ -156,6 +157,61 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
                     pending = null
                     result.error("picker", "Document picker could not open", null)
                 }
+            }
+            "decodeTextBytes" -> {
+                val bytes = call.argument<ByteArray>("bytes")
+                if (bytes == null) {
+                    result.error("input", "Missing bytes", null)
+                    return
+                }
+                val rawCharset = (call.argument<String>("charset") ?: "auto").trim().lowercase()
+                val normalized = when (rawCharset) {
+                    "gbk", "gb2312", "gb18030", "gb_2312-80" -> "GB18030"
+                    "big5", "big5-hkscs" -> "Big5-HKSCS"
+                    "utf-8", "utf8" -> "UTF-8"
+                    "utf-16le", "utf16le" -> "UTF-16LE"
+                    "utf-16be", "utf16be" -> "UTF-16BE"
+                    else -> "auto"
+                }
+                val decodeAction = {
+                    val decoded = try {
+                        BookTextDecoder.decode(bytes, normalized)
+                    } catch (_: Exception) {
+                        val fallbackName = if (normalized == "auto") "GB18030" else normalized
+                        val charset = runCatching { Charset.forName(fallbackName) }.getOrDefault(Charsets.UTF_8)
+                        charset.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                            .decode(ByteBuffer.wrap(bytes))
+                            .toString()
+                            .removePrefix("\uFEFF")
+                    }
+                    decoded
+                }
+                if (bytes.size < 512 * 1024) {
+                    result.success(decodeAction())
+                } else {
+                    io.execute {
+                        val decoded = runCatching { decodeAction() }.getOrNull()
+                        activity.runOnUiThread {
+                            if (!closed) {
+                                if (decoded != null) result.success(decoded)
+                                else result.error("decode", "Failed to decode text bytes", null)
+                            }
+                        }
+                    }
+                }
+            }
+            "encodeTextBytes" -> {
+                val text = call.argument<String>("text") ?: ""
+                val rawCharset = (call.argument<String>("charset") ?: "UTF-8").trim().lowercase()
+                val mapped = when (rawCharset) {
+                    "gbk", "gb2312", "gb18030", "gb_2312-80" -> "GB18030"
+                    "big5", "big5-hkscs" -> "Big5-HKSCS"
+                    else -> "UTF-8"
+                }
+                val charset = runCatching { Charset.forName(mapped) }.getOrDefault(Charsets.UTF_8)
+                result.success(text.toByteArray(charset))
             }
             else -> result.notImplemented()
         }

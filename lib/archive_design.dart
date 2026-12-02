@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'app_language.dart';
 
 import 'archive_motion.dart';
+import 'book_identity.dart';
 import 'library_reflow.dart';
 
 /// The archive vocabulary is foreground geometry, not another filter layer.
@@ -39,7 +40,9 @@ abstract final class ArchiveDesign {
     color: color ?? Theme.of(context).colorScheme.onSurfaceVariant,
   );
 
-  static String fileCode(int id) => 'WK-${id.toString().padLeft(5, '0')}';
+  static String fileCode(int id) => isCustomSourceBook(id)
+      ? 'SRC-${(id - customSourceBookIdStart).toRadixString(16).toUpperCase().padLeft(6, '0')}'
+      : 'WK-${id.toString().padLeft(5, '0')}';
 }
 
 class ArchiveMasthead extends StatelessWidget {

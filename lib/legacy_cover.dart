@@ -5,9 +5,11 @@ import 'online_component.dart';
 
 /// Bounded cover cache. Source previews use local seeds only.
 abstract final class LegacyCover {
+  static Future<Uint8List?> Function(int aid, String url)? remoteUrlLoader;
   static final _cache = LegacyCoverCache(request: (_) => unavailableOnline());
   static Uint8List? peek(int aid, {String? url}) => _cache.peek(aid);
-  static Future<Uint8List> bytes(int aid, {String? url}) => _cache.load(aid);
+  static Future<Uint8List> bytes(int aid, {String? url}) =>
+      _cache.load(aid, url: url);
 
   /// Explicit local fixtures never query a remote cover endpoint.
   static void seedLocalBytes(int aid, Uint8List bytes) =>
@@ -65,7 +67,7 @@ class LegacyCoverCache {
     }
   }
 
-  Future<Uint8List> load(int aid) {
+  Future<Uint8List> load(int aid, {String? url}) {
     if (aid <= 0) return Future.error(ArgumentError('Invalid cover ID'));
     final entry = _touch(aid);
     if (entry != null) return entry.future;
@@ -79,7 +81,13 @@ class LegacyCoverCache {
     _pending[aid] = future;
     unawaited(() async {
       try {
-        final image = await request(aid);
+        final remoteLoader = LegacyCover.remoteUrlLoader;
+        final image =
+            url != null &&
+                (url.startsWith('http://') || url.startsWith('https://')) &&
+                remoteLoader != null
+            ? await remoteLoader(aid, url)
+            : await request(aid);
         if (image == null || image.isEmpty) throw const FormatException('封面为空');
         final bytes = image.asUnmodifiableView();
         if (identical(_pending[aid], future)) {

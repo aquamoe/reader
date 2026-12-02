@@ -126,6 +126,8 @@ import 'wenku_features.dart';
 import 'legacy_import_page.dart';
 import 'legacy_transport.dart';
 import 'review_pages.dart';
+import 'book_source/book_source_page.dart';
+import 'book_source/book_source_scope.dart';
 
 export 'app_ui.dart' show sectionHeader;
 
@@ -1013,22 +1015,41 @@ class DiscoverPage extends StatelessWidget {
   final String? categoryTitle;
   final void Function(BuildContext context)? onChooseCategory;
 
-  Widget buildHeader(BuildContext context) => Row(
-    children: [
-      Expanded(
-        child: const ArchiveMasthead(
-          title: '轻小说文库',
-          code: 'WENKU8 / READING ARCHIVE',
-          brand: true,
+  Widget buildHeader(BuildContext context) {
+    final sourceScope = BookSourceScope.maybeOf(context);
+    return Row(
+      children: [
+        Expanded(
+          child: const ArchiveMasthead(
+            title: '轻小说文库',
+            code: 'WENKU8 / READING ARCHIVE',
+            brand: true,
+          ),
         ),
-      ),
-      GlassIconButton(
-        icon: CupertinoIcons.search,
-        label: '搜索',
-        onPressed: onSearch,
-      ),
-    ],
-  );
+        if (sourceScope != null) ...[
+          GlassIconButton(
+            icon: CupertinoIcons.globe,
+            label: '书源管理',
+            onPressed: () => pushNovelPage<void>(
+              context,
+              BookSourcePage(
+                store: sourceScope.store,
+                repository: sourceScope.repository,
+                reduceMotion: state.reduceMotion,
+              ),
+              reduceMotion: state.reduceMotion,
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        GlassIconButton(
+          icon: CupertinoIcons.search,
+          label: '搜索',
+          onPressed: onSearch,
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
@@ -4111,7 +4132,9 @@ class InlineSearchResults extends StatelessWidget {
                             ? repository as OfflineNovelRepository
                             : null,
                       )
-                    : null,
+                    : BookSourceScope.maybeOf(
+                        context,
+                      )?.registry.sourceNameOf(book.id),
                 coverHeroTag: CoverHeroTag(context, book.id),
                 onTap: () {
                   onOpenBook();

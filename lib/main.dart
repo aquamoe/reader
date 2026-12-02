@@ -50,6 +50,12 @@ import 'reading_widget_settings_page.dart';
 import 'bookmark_library_page.dart';
 import 'reading_statistics_page.dart';
 import 'reading_moments_ui.dart';
+import 'legacy_cover.dart';
+import 'legacy_transport.dart';
+import 'book_source/book_source_scope.dart';
+import 'book_source/book_source_store.dart';
+import 'book_source/custom_book_registry.dart';
+import 'book_source/custom_book_source_repository.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
@@ -82,7 +88,29 @@ Future<void> main() async {
   final WenkuAccount? account = LocalPlatform.fileActions
       ? WenkuAccount()
       : null;
-  const remote = LegacyWenkuRepository();
+  const fallbackRemote = LegacyWenkuRepository();
+  final BookSourceStore? bookSources = LocalPlatform.fileActions
+      ? await BookSourceStore.forApp()
+      : null;
+  await bookSources?.load();
+  final CustomBookRegistry? customBooks = LocalPlatform.fileActions
+      ? await CustomBookRegistry.forApp()
+      : null;
+  await customBooks?.load();
+  final CustomBookSourceRepository? customRepository =
+      bookSources != null && customBooks != null
+      ? CustomBookSourceRepository(
+          store: bookSources,
+          registry: customBooks,
+          fallback: fallbackRemote,
+        )
+      : null;
+  if (customRepository != null) {
+    LegacyCover.remoteUrlLoader = customRepository.fetchCoverBytes;
+    LegacyTransport.illustrationReader =
+        customRepository.fetchIllustrationBytes;
+  }
+  final NovelRepository remote = customRepository ?? fallbackRemote;
   final repository = LocalPlatform.fileActions
       ? await openApplicationLibrary(remote: remote, network: network)
       : const DemoNovelRepository();
@@ -128,6 +156,9 @@ Future<void> main() async {
       features: features,
       listening: listening,
       network: network,
+      bookSources: bookSources,
+      customBooks: customBooks,
+      customRepository: customRepository,
       updates: defaultTargetPlatform == TargetPlatform.android
           ? AppUpdates(preferences: await SharedPreferences.getInstance())
           : LocalPlatform.ios
@@ -164,6 +195,9 @@ class NovelApp extends StatefulWidget {
     this.listening,
     this.updates,
     this.network,
+    this.bookSources,
+    this.customBooks,
+    this.customRepository,
   });
 
   final LibraryState state;
@@ -172,6 +206,9 @@ class NovelApp extends StatefulWidget {
   final ListeningController? listening;
   final AppUpdates? updates;
   final NetworkStatus? network;
+  final BookSourceStore? bookSources;
+  final CustomBookRegistry? customBooks;
+  final CustomBookSourceRepository? customRepository;
   @override
   State<NovelApp> createState() => _NovelAppState();
 }
@@ -722,15 +759,31 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
                               sync: _lanSync,
                               child: WenkuFeaturesScope(
                                 features: features,
-                                child: ReaderHandoffScope(
-                                  navigation: _readerHandoff,
-                                  child: LanHandoffMonitor(
-                                    handoff: _lanSync?.handoff,
-                                    onContinue: _continueNearbyBook,
-                                    reduceMotion: state.effectiveReduceMotion,
-                                    noticeWrapper: _nearbyNotice,
-                                    child: child!,
-                                  ),
+                                child: Builder(
+                                  builder: (context) {
+                                    final body = ReaderHandoffScope(
+                                      navigation: _readerHandoff,
+                                      child: LanHandoffMonitor(
+                                        handoff: _lanSync?.handoff,
+                                        onContinue: _continueNearbyBook,
+                                        reduceMotion:
+                                            state.effectiveReduceMotion,
+                                        noticeWrapper: _nearbyNotice,
+                                        child: child!,
+                                      ),
+                                    );
+                                    if (widget.bookSources != null &&
+                                        widget.customBooks != null &&
+                                        widget.customRepository != null) {
+                                      return BookSourceScope(
+                                        store: widget.bookSources!,
+                                        registry: widget.customBooks!,
+                                        repository: widget.customRepository!,
+                                        child: body,
+                                      );
+                                    }
+                                    return body;
+                                  },
                                 ),
                               ),
                             ),

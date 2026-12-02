@@ -15,6 +15,8 @@ import 'ui_notifiers.dart';
 import 'updates/app_updates.dart';
 import 'updates/update_page.dart';
 import 'wenku_features.dart';
+import 'book_source/book_source_page.dart';
+import 'book_source/book_source_scope.dart';
 
 class MyPage extends StatelessWidget {
   const MyPage({
@@ -169,6 +171,33 @@ class MyPage extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 24),
+              if (BookSourceScope.maybeOf(context) case final sourceScope?) ...[
+                AnimatedBuilder(
+                  animation: sourceScope.store,
+                  builder: (context, _) {
+                    final all = sourceScope.store.sources;
+                    final enabled = sourceScope.store.enabledSources;
+                    return FeatureEntry(
+                      key: const ValueKey('my-book-sources'),
+                      title: '书源管理',
+                      subtitle: all.isEmpty
+                          ? '导入 Legado 格式 JSON 自定义书源'
+                          : '已启用 ${enabled.length} / ${all.length} 个书源',
+                      icon: CupertinoIcons.globe,
+                      onTap: () => pushNovelPage<void>(
+                        context,
+                        BookSourcePage(
+                          store: sourceScope.store,
+                          repository: sourceScope.repository,
+                          reduceMotion: state.reduceMotion,
+                        ),
+                        reduceMotion: state.reduceMotion,
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+              ],
               FeatureEntry(
                 key: const ValueKey('my-statistics'),
                 title: '统计',

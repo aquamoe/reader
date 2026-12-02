@@ -160,6 +160,40 @@ abstract final class LocalPlatform {
     // No polling, permanent ticker, global timeout change or wake lock.
     channel.invokeMethod<void>('keepScreenOn', awake).catchError((Object _) {});
   }
+
+  static Future<String?> decodeTextBytes(
+    Uint8List bytes, {
+    String charset = 'auto',
+  }) async {
+    if (!android) return null;
+    try {
+      return await channel.invokeMethod<String>('decodeTextBytes', {
+        'bytes': bytes,
+        'charset': charset,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> encodeTextBytes(
+    String text, {
+    String charset = 'UTF-8',
+  }) async {
+    if (!android) return null;
+    try {
+      return await channel.invokeMethod<Uint8List>('encodeTextBytes', {
+        'text': text,
+        'charset': charset,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 }
 
 /// Route/lifecycle notifications rebuild only this zero-size binding, not the

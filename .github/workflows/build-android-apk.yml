@@ -1,0 +1,81 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ['master', 'main']
+  workflow_dispatch:
+    inputs:
+      target_abi:
+        description: Target Android ABI
+        required: false
+        default: arm64-v8a
+        type: choice
+        options:
+          - arm64-v8a
+          - split-per-abi
+          - universal
+      build_mode:
+        description: Flutter build mode
+        required: false
+        default: release
+        type: choice
+        options:
+          - release
+          - debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Print Flutter version
+        run: flutter --version
+
+      - name: Fetch dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          MODE="${{ github.event.inputs.build_mode || 'release' }}"
+          TARGET="${{ github.event.inputs.target_abi || 'arm64-v8a' }}"
+          if [ "$TARGET" = "split-per-abi" ]; then
+            flutter build apk --"$MODE" --split-per-abi
+          elif [ "$TARGET" = "universal" ]; then
+            flutter build apk --"$MODE"
+          else
+            flutter build apk --"$MODE" --target-platform android-arm64
+          fi
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wenku8-custom-source-android-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 30
+          if-no-files-found: error
